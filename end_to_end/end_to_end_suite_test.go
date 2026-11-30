@@ -2237,6 +2237,30 @@ LANGUAGE plpgsql NO SQL;`)
 			assertDataRestored(restoreConn, map[string]int{
 				"table_with_enum_partkey": 20})
 		})
+		It("Restores table data distributed by an enum and another column", func() {
+			// The operator class is created after the enum type, so that it
+			// sorts after the enum's in pg_opclass. A per-column flag would
+			// then come out false for this table and the restore would fail.
+			testhelper.AssertQueryRuns(backupConn, `
+				CREATE OPERATOR FAMILY public.dist_int_hash_ops USING hash;
+				CREATE OPERATOR CLASS public.dist_int_hash_ops FOR TYPE integer USING hash FAMILY public.dist_int_hash_ops AS
+					OPERATOR 1 =(integer, integer), FUNCTION 1 hashint4(integer);
+				CREATE TABLE table_with_enum_and_int_distkey (key colors, i int) DISTRIBUTED BY (key, i public.dist_int_hash_ops);
+				INSERT INTO table_with_enum_and_int_distkey SELECT (ARRAY['red', 'blue', 'green', 'yellow']::colors[])[i % 4 + 1], i FROM generate_series(1, 20) i;`)
+			defer testhelper.AssertQueryRuns(backupConn, `
+				DROP TABLE table_with_enum_and_int_distkey;
+				DROP OPERATOR CLASS public.dist_int_hash_ops USING hash;
+				DROP OPERATOR FAMILY public.dist_int_hash_ops USING hash;`)
+
+			output := gpbackup(gpbackupPath, backupHelperPath, "--backup-dir", backupDir)
+			timestamp := getBackupTimestamp(string(output))
+
+			gprestore(gprestorePath, restoreHelperPath, timestamp,
+				"--redirect-db", "restoredb",
+				"--backup-dir", backupDir)
+			assertDataRestored(restoreConn, map[string]int{
+				"table_with_enum_and_int_distkey": 20})
+		})
 		It("Restores table data partitioned using GPDB7 partition syntax", func() {
 			// This test is borrowed from pg_dump
 			testutils.SkipIfBefore7(backupConn)
