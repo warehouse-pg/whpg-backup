@@ -626,6 +626,12 @@ func restoreData() (int, map[string][]toc.CoordinatorDataEntry) {
 		totalTables += len(filteredDataEntriesForTimestamp)
 	}
 
+	// A resized restore redistributes every table and loads them all without
+	// the segment check already.
+	if totalTables > 0 && !MustGetFlagBool(options.RESIZE_CLUSTER) {
+		markTablesDistributedByEnum(filteredDataEntries, GetTablesDistributedByEnum(connectionPool), opts.RedirectSchema)
+	}
+
 	gucStatements := setGUCsForConnection(nil, 0)
 	numErrors := int32(0)
 	for timestamp, entries := range filteredDataEntries {

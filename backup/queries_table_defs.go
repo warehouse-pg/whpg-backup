@@ -497,6 +497,9 @@ func GetDistributionPolicies(connectionPool *dbconn.DBConn, relations interface{
 		// One row per table. distbyenum is true when any column of the
 		// distribution key hashes with an enum operator class: the whole
 		// table then has to be redistributed after its data is restored.
+		// It misses keys of an array, range or other type containing an
+		// enum; gprestore finds those in the restore database itself (see
+		// GetTablesDistributedByEnum in restore/dist_enum.go).
 		query = fmt.Sprintf(`
 			SELECT
 				d.localoid AS oid,

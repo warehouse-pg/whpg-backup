@@ -152,6 +152,23 @@ func assertDataRestored(conn *dbconn.DBConn, tableToTupleCount map[string]int) {
 	}
 }
 
+/*
+ * assertRowsOnHashedSegments checks that every row of a table whose integer
+ * column i is unique is on the segment its distribution key hashes to: a copy
+ * distributed by the same key puts each row there. The copy is made from a
+ * randomly distributed one, as copying straight from the table would leave
+ * each row where it is.
+ */
+func assertRowsOnHashedSegments(conn *dbconn.DBConn, tableName string, distKey string) {
+	testhelper.AssertQueryRuns(conn, fmt.Sprintf(`
+		CREATE TEMP TABLE rows_at_random AS SELECT * FROM %s DISTRIBUTED RANDOMLY;
+		CREATE TEMP TABLE rows_by_hash AS SELECT * FROM rows_at_random DISTRIBUTED BY (%s);`, tableName, distKey))
+	defer testhelper.AssertQueryRuns(conn, "DROP TABLE rows_at_random, rows_by_hash")
+	misplaced := dbconn.MustSelectString(conn, fmt.Sprintf(`SELECT count(*) AS string FROM %s t
+		LEFT JOIN rows_by_hash h ON h.i = t.i AND h.gp_segment_id = t.gp_segment_id WHERE h.i IS NULL`, tableName))
+	Expect(misplaced).To(Equal("0"), "rows of %s on a segment their distribution key does not hash to", tableName)
+}
+
 func checkTableExists(conn *dbconn.DBConn, tableName string) bool {
 	var schema, table string
 	s := strings.Split(tableName, ".")
@@ -2260,6 +2277,84 @@ LANGUAGE plpgsql NO SQL;`)
 				"--backup-dir", backupDir)
 			assertDataRestored(restoreConn, map[string]int{
 				"table_with_enum_and_int_distkey": 20})
+		})
+		It("Restores table data distributed by an array or a range of an enum", func() {
+			testhelper.AssertQueryRuns(backupConn, `
+				CREATE TYPE colors_range AS RANGE (subtype = colors);
+				CREATE TABLE table_with_enum_array_distkey (key colors[], i int) DISTRIBUTED BY (key);
+				INSERT INTO table_with_enum_array_distkey SELECT ARRAY[(ARRAY['red', 'blue', 'green', 'yellow']::colors[])[i % 4 + 1]], i FROM generate_series(1, 20) i;
+				CREATE TABLE table_with_enum_range_distkey (key colors_range, i int) DISTRIBUTED BY (key);
+				INSERT INTO table_with_enum_range_distkey SELECT colors_range('red', (ARRAY['blue', 'green', 'yellow']::colors[])[i % 3 + 1]), i FROM generate_series(1, 20) i;`)
+			defer testhelper.AssertQueryRuns(backupConn, `
+				DROP TABLE table_with_enum_array_distkey, table_with_enum_range_distkey;
+				DROP TYPE colors_range;`)
+
+			output := gpbackup(gpbackupPath, backupHelperPath, "--backup-dir", backupDir)
+			timestamp := getBackupTimestamp(string(output))
+
+			gprestore(gprestorePath, restoreHelperPath, timestamp,
+				"--redirect-db", "restoredb",
+				"--backup-dir", backupDir)
+			assertDataRestored(restoreConn, map[string]int{
+				"table_with_enum_array_distkey": 20,
+				"table_with_enum_range_distkey": 20})
+			assertRowsOnHashedSegments(restoreConn, "table_with_enum_array_distkey", "key")
+			assertRowsOnHashedSegments(restoreConn, "table_with_enum_range_distkey", "key")
+		})
+		It("Restores table data distributed by an array of an enum into another schema", func() {
+			testhelper.AssertQueryRuns(backupConn, `
+				CREATE TABLE table_with_enum_array_distkey (key colors[], i int) DISTRIBUTED BY (key);
+				INSERT INTO table_with_enum_array_distkey SELECT ARRAY[(ARRAY['red', 'blue', 'green', 'yellow']::colors[])[i % 4 + 1]], i FROM generate_series(1, 20) i;`)
+			defer testhelper.AssertQueryRuns(backupConn, "DROP TABLE table_with_enum_array_distkey")
+			// Only the table is restored, so its type has to exist already; the
+			// labels get OIDs other than in the backup database.
+			testhelper.AssertQueryRuns(restoreConn, `
+				CREATE TYPE public.colors AS ENUM ('red', 'blue', 'green', 'yellow');
+				CREATE SCHEMA enum_target;`)
+			defer testhelper.AssertQueryRuns(restoreConn, "DROP SCHEMA enum_target CASCADE")
+
+			output := gpbackup(gpbackupPath, backupHelperPath, "--backup-dir", backupDir)
+			timestamp := getBackupTimestamp(string(output))
+
+			gprestore(gprestorePath, restoreHelperPath, timestamp,
+				"--redirect-db", "restoredb",
+				"--include-table", "public.table_with_enum_array_distkey",
+				"--redirect-schema", "enum_target",
+				"--backup-dir", backupDir)
+			assertDataRestored(restoreConn, map[string]int{
+				"enum_target.table_with_enum_array_distkey": 20})
+			assertRowsOnHashedSegments(restoreConn, "enum_target.table_with_enum_array_distkey", "key")
+		})
+		It("Restores a backup that does not mark a table distributed by an enum", func() {
+			// Backups taken by older versions did not mark every such table.
+			// gprestore finds them in the restore database as well.
+			testhelper.AssertQueryRuns(backupConn, `
+				CREATE TABLE table_with_unmarked_enum_distkey (key colors, i int) DISTRIBUTED BY (key, i);
+				INSERT INTO table_with_unmarked_enum_distkey SELECT (ARRAY['red', 'blue', 'green', 'yellow']::colors[])[i % 4 + 1], i FROM generate_series(1, 20) i;`)
+			defer testhelper.AssertQueryRuns(backupConn, "DROP TABLE table_with_unmarked_enum_distkey")
+
+			output := gpbackup(gpbackupPath, backupHelperPath, "--backup-dir", backupDir)
+			timestamp := getBackupTimestamp(string(output))
+
+			tocPath := path.Join("backups", timestamp[:8], timestamp, fmt.Sprintf("gpbackup_%s_toc.yaml", timestamp))
+			if _, err := os.Stat(path.Join(backupDir, "backups")); err != nil && os.IsNotExist(err) {
+				tocPath = path.Join("*-1", tocPath)
+			}
+			tocFiles, err := path.Glob(path.Join(backupDir, tocPath))
+			Expect(err).ToNot(HaveOccurred())
+			Expect(tocFiles).To(HaveLen(1))
+			tocContents, err := ioutil.ReadFile(tocFiles[0])
+			Expect(err).ToNot(HaveOccurred())
+			Expect(string(tocContents)).To(ContainSubstring("distbyenum: true"))
+			Expect(os.Chmod(tocFiles[0], 0644)).To(Succeed())
+			Expect(ioutil.WriteFile(tocFiles[0], []byte(strings.ReplaceAll(string(tocContents), "distbyenum: true", "distbyenum: false")), 0644)).To(Succeed())
+
+			gprestore(gprestorePath, restoreHelperPath, timestamp,
+				"--redirect-db", "restoredb",
+				"--backup-dir", backupDir)
+			assertDataRestored(restoreConn, map[string]int{
+				"table_with_unmarked_enum_distkey": 20})
+			assertRowsOnHashedSegments(restoreConn, "table_with_unmarked_enum_distkey", "key, i")
 		})
 		It("Restores table data partitioned using GPDB7 partition syntax", func() {
 			// This test is borrowed from pg_dump
