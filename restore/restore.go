@@ -858,6 +858,12 @@ func DoCleanup(restoreFailed bool) {
 		if err := recover(); err != nil {
 			gplog.Warn("Encountered error during cleanup: %+v", err)
 		}
+		// The copies of the plugin config are only needed while the restore runs. This is
+		// the last step, so that it runs even when an earlier one panics and comes after the
+		// helpers that read the config; it is bounded because it also runs after a signal.
+		if pluginConfig != nil && globalCluster != nil {
+			pluginConfig.DeletePluginConfig(globalCluster, cleanupTimeout)
+		}
 		gplog.Info("Cleanup complete")
 		CleanupGroup.Done()
 	}()
@@ -885,13 +891,6 @@ func DoCleanup(restoreFailed bool) {
 				}
 			}
 		}
-	}
-
-	// The copies of the plugin config are only needed while the restore runs.
-	// This is done here rather than in DoTeardown so that it also covers a failed or terminated
-	// restore, and after the helpers are gone because they read the config.
-	if pluginConfig != nil && globalCluster != nil {
-		pluginConfig.DeletePluginConfig(globalCluster)
 	}
 
 	if connectionPool != nil {

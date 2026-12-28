@@ -212,7 +212,8 @@ func RecoverMetadataFilesUsingPlugin() {
 	gplog.FatalOnError(err)
 	configFilename := path.Base(pluginConfig.ConfigPath)
 	configDirname := path.Dir(pluginConfig.ConfigPath)
-	pluginConfig.ConfigPath = path.Join(configDirname, history.CurrentTimestamp()+"_"+configFilename)
+	// The PID keeps the copy apart from that of another run started in the same second
+	pluginConfig.ConfigPath = path.Join(configDirname, fmt.Sprintf("%s_%d_%s", history.CurrentTimestamp(), operating.System.Getpid(), configFilename))
 	_ = cmdFlags.Set(options.PLUGIN_CONFIG, pluginConfig.ConfigPath)
 	gplog.Info("plugin config path: %s", pluginConfig.ConfigPath)
 

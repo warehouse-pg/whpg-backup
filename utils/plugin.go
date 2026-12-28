@@ -346,11 +346,33 @@ func (plugin *PluginConfig) CopyPluginConfigToAllHosts(c *cluster.Cluster) {
 
 // Removes the copies made by CopyPluginConfigToAllHosts. The file the user passed
 // in is left alone: nothing is removed unless a copy was made.
-func (plugin *PluginConfig) DeletePluginConfig(c *cluster.Cluster) {
+//
+// This runs at the end of cleanup, also after a signal, so it must not hold up the
+// exit or panic: it gives up after timeout when a host does not answer, and a
+// failure is only logged.
+func (plugin *PluginConfig) DeletePluginConfig(c *cluster.Cluster, timeout time.Duration) {
 	if !plugin.copiedToHosts {
 		return
 	}
 
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer func() {
+			if err := recover(); err != nil {
+				gplog.Warn("Unable to remove plugin config %s from all hosts: %v", plugin.ConfigPath, err)
+			}
+		}()
+		plugin.deletePluginConfigOnAllHosts(c)
+	}()
+	select {
+	case <-done:
+	case <-time.After(timeout):
+		gplog.Warn("Timeout of %ds reached while removing plugin config %s from all hosts.", int(timeout.Seconds()), plugin.ConfigPath)
+	}
+}
+
+func (plugin *PluginConfig) deletePluginConfigOnAllHosts(c *cluster.Cluster) {
 	verboseMsg := "Removing plugin config from all hosts"
 	scope := cluster.ON_HOSTS | cluster.INCLUDE_COORDINATOR
 	command := fmt.Sprintf("rm -f %s", plugin.ConfigPath)

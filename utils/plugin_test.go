@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/blang/semver"
 	"github.com/greenplum-db/gpbackup/utils"
@@ -20,6 +21,22 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
+
+// Stands for hosts that do not answer: every cluster command blocks until release is
+// closed, or panics when panics is set.
+type stuckExecutor struct {
+	testhelper.TestExecutor
+	release chan struct{}
+	panics  bool
+}
+
+func (e *stuckExecutor) ExecuteClusterCommandWithRetries(scope cluster.Scope, commandList []cluster.ShellCommand, maxAttempts int, retrySleep time.Duration) *cluster.RemoteOutput {
+	if e.panics {
+		panic("ssh failed")
+	}
+	<-e.release
+	return &cluster.RemoteOutput{}
+}
 
 var _ = Describe("utils/plugin tests", func() {
 	var testCluster *cluster.Cluster
@@ -349,7 +366,7 @@ options:
 			It("removes it from all hosts even though the plugin does not use encryption", func() {
 				subject.CopyPluginConfigToAllHosts(testCluster)
 
-				subject.DeletePluginConfig(testCluster)
+				subject.DeletePluginConfig(testCluster, 10*time.Second)
 
 				Expect(executor.NumClusterExecutions).To(Equal(2))
 				cc := executor.ClusterCommands[1]
@@ -364,9 +381,33 @@ options:
 		})
 		When("the config was never copied", func() {
 			It("does not send a cluster command, so the user's own file is never removed", func() {
-				subject.DeletePluginConfig(testCluster)
+				subject.DeletePluginConfig(testCluster, 10*time.Second)
 
 				Expect(executor.NumExecutions).To(Equal(0))
+			})
+		})
+		When("a host does not answer", func() {
+			It("gives up after the timeout", func() {
+				subject.CopyPluginConfigToAllHosts(testCluster)
+				stuck := &stuckExecutor{release: make(chan struct{})}
+				defer close(stuck.release)
+				testCluster.Executor = stuck
+
+				start := time.Now()
+				subject.DeletePluginConfig(testCluster, time.Second)
+
+				Expect(time.Since(start)).To(BeNumerically("<", 5*time.Second))
+				Expect(string(logfile.Contents())).To(ContainSubstring("Timeout of 1s reached while removing plugin config /tmp/my_plugin_config.yaml from all hosts."))
+			})
+		})
+		When("removing the copies panics", func() {
+			It("logs the error instead of passing the panic on", func() {
+				subject.CopyPluginConfigToAllHosts(testCluster)
+				testCluster.Executor = &stuckExecutor{panics: true}
+
+				subject.DeletePluginConfig(testCluster, 10*time.Second)
+
+				Expect(string(logfile.Contents())).To(ContainSubstring("Unable to remove plugin config /tmp/my_plugin_config.yaml from all hosts: ssh failed"))
 			})
 		})
 	})

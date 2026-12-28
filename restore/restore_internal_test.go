@@ -454,6 +454,24 @@ var _ = Describe("restore internal tests", func() {
 				}
 			})
 
+			It("are removed even when an earlier cleanup step panics", func() {
+				pluginConfig.CopyPluginConfigToAllHosts(globalCluster)
+				// The resize-cluster check reads a flag this flag set lacks, which panics
+				backupConfig = &history.BackupConfig{}
+				cmdFlags = pflag.NewFlagSet("gprestore", pflag.ContinueOnError)
+				_, _, logfile := testhelper.SetupTestLogger()
+
+				DoCleanup(true)
+
+				Expect(string(logfile.Contents())).To(ContainSubstring("Encountered error during cleanup"))
+				Expect(executor.NumClusterExecutions).To(Equal(2))
+				removeCommands := executor.ClusterCommands[1]
+				Expect(removeCommands).To(HaveLen(2))
+				for _, command := range removeCommands {
+					Expect(command.CommandString).To(ContainSubstring("rm -f " + configPath))
+				}
+			})
+
 			It("are not looked for when the config was never copied", func() {
 				DoCleanup(true)
 

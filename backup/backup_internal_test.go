@@ -117,6 +117,23 @@ var _ = Describe("backup internal tests", func() {
 				}
 			})
 
+			It("are removed even when an earlier cleanup step panics", func() {
+				pluginConfig.CopyPluginConfigToAllHosts(globalCluster)
+				// The single-data-file check reads a flag this flag set lacks, which panics
+				globalFPInfo = filepath.FilePathInfo{Timestamp: "20170101010101"}
+				cmdFlags = pflag.NewFlagSet("gpbackup", pflag.ContinueOnError)
+
+				DoCleanup(true)
+
+				Expect(string(log.Contents())).To(ContainSubstring("Encountered error during cleanup"))
+				Expect(executor.NumClusterExecutions).To(Equal(2))
+				removeCommands := executor.ClusterCommands[1]
+				Expect(removeCommands).To(HaveLen(2))
+				for _, command := range removeCommands {
+					Expect(command.CommandString).To(ContainSubstring("rm -f " + configPath))
+				}
+			})
+
 			It("are not looked for when the config was never copied", func() {
 				DoCleanup(true)
 
