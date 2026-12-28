@@ -645,6 +645,7 @@ func getTableLocks(table Table) []TableLocks {
 	conn.MustConnect(1)
 	var query string
 	defer conn.Close()
+	conn.MustExec("SET standard_conforming_strings TO on")
 	if conn.Version.Before("6") {
 		query = fmt.Sprintf(`
 		SELECT c.oid as oid,

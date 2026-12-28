@@ -345,6 +345,22 @@ AS $$ BEGIN RAISE EXCEPTION 'exception'; END; $$;`)
 			Expect(results).To(HaveLen(1))
 			structmatcher.ExpectStructsToMatchExcluding(&extStats[0], &results[0], "Oid")
 		})
+		It("creates an extended statistics whose names need quoting", func() {
+			testhelper.AssertQueryRuns(connectionPool, `CREATE TABLE schema1."t FROM x" (m int, n int);`)
+			defer testhelper.AssertQueryRuns(connectionPool, `DROP TABLE schema1."t FROM x";`)
+			extStats := []backup.StatisticExt{{Oid: 1, Name: `"Ext Stats"`, Namespace: "public", Owner: "testrole", TableSchema: "schema1", TableName: `"t FROM x"`, Definition: `CREATE STATISTICS public."Ext Stats" (dependencies) ON m, n FROM schema1."t FROM x"`}}
+
+			statisticsMetadataMap := backup.MetadataMap{}
+			backup.PrintCreateExtendedStatistics(backupfile, tocfile, extStats, statisticsMetadataMap)
+
+			testhelper.AssertQueryRuns(connectionPool, buffer.String())
+			defer testhelper.AssertQueryRuns(connectionPool, `DROP STATISTICS public."Ext Stats"`)
+
+			results := backup.GetExtendedStatistics(connectionPool)
+
+			Expect(results).To(HaveLen(1))
+			structmatcher.ExpectStructsToMatchExcluding(&extStats[0], &results[0], "Oid")
+		})
 	})
 	Describe("PrintExchangedPartitionIndexes", func() {
 		BeforeEach(func() {

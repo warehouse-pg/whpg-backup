@@ -118,7 +118,7 @@ func GetFunctions(connectionPool *dbconn.DBConn) []Function {
 			procost,
 			prorows,
 			prodataaccess,
-			l.lanname AS language
+			quote_ident(l.lanname) AS language
 		FROM pg_proc p
 			JOIN pg_catalog.pg_language l ON p.prolang = l.oid
 			LEFT JOIN pg_namespace n ON p.pronamespace = n.oid
@@ -150,8 +150,8 @@ func GetFunctions(connectionPool *dbconn.DBConn) []Function {
 			prorows,
 			prokind,
 			prosupport,
-			l.lanname AS language,
-            coalesce(array_to_string(ARRAY(SELECT 'FOR TYPE ' || nm.nspname || '.' || typ.typname
+			quote_ident(l.lanname) AS language,
+            coalesce(array_to_string(ARRAY(SELECT 'FOR TYPE ' || quote_ident(nm.nspname) || '.' || quote_ident(typ.typname)
                 from
                     unnest(p.protrftypes) as trf_unnest
                     left join pg_type typ
@@ -457,7 +457,7 @@ func GetAggregates(connectionPool *dbconn.DBConn) []Aggregate {
 	version5query := fmt.Sprintf(`
 	SELECT p.oid,
 		quote_ident(n.nspname) AS schema,
-		p.proname AS name,
+		quote_ident(p.proname) AS name,
 		pg_catalog.pg_get_function_arguments(p.oid) AS arguments,
 		pg_catalog.pg_get_function_identity_arguments(p.oid) AS identargs,
 		a.aggtransfn::regproc::oid,
@@ -482,7 +482,7 @@ func GetAggregates(connectionPool *dbconn.DBConn) []Aggregate {
 	version6query := fmt.Sprintf(`
 	SELECT p.oid,
 		quote_ident(n.nspname) AS schema,
-		p.proname AS name,
+		quote_ident(p.proname) AS name,
 		pg_catalog.pg_get_function_arguments(p.oid) AS arguments,
 		pg_catalog.pg_get_function_identity_arguments(p.oid) AS identargs,
 		a.aggtransfn::regproc::oid,
@@ -518,7 +518,7 @@ func GetAggregates(connectionPool *dbconn.DBConn) []Aggregate {
 	atLeast7Query := fmt.Sprintf(`
 	SELECT p.oid,
 		quote_ident(n.nspname) AS schema,
-		p.proname AS name,
+		quote_ident(p.proname) AS name,
 		p.proparallel as parallel,
 		pg_catalog.pg_get_function_arguments(p.oid) AS arguments,
 		pg_catalog.pg_get_function_identity_arguments(p.oid) AS identargs,
@@ -861,7 +861,7 @@ func GetTransforms(connectionPool *dbconn.DBConn) []Transform {
 	SELECT trf.oid,
 		quote_ident(ns.nspname) AS typnamespace,
 		quote_ident(tp.typname) AS typname,
-		l.lanname,
+		quote_ident(l.lanname) AS lanname,
 		trf.trffromsql::oid,
 		trf.trftosql::oid
 	FROM pg_transform trf
@@ -1104,8 +1104,8 @@ func GetExtendedStatistics(connectionPool *dbconn.DBConn) []StatisticExt {
 
 	query := `
 	SELECT 	se.oid,
-			stxname AS name,
-			regexp_replace(pg_catalog.pg_get_statisticsobjdef(se.oid), '(.* FROM ).*', '\1' || quote_ident(c.relnamespace::regnamespace::text) || '.' || quote_ident(c.relname)) AS definition,
+			quote_ident(stxname) AS name,
+			pg_catalog.pg_get_statisticsobjdef(se.oid) AS definition,
 			quote_ident(se.stxnamespace::regnamespace::text) AS namespace,
 			se.stxowner::regrole AS owner,
 			quote_ident(c.relnamespace::regnamespace::text) AS tableschema,

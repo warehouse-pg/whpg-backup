@@ -316,6 +316,18 @@ var _ = Describe("backup integration create statement tests", func() {
 			Expect(resultAggregates).To(HaveLen(1))
 			structmatcher.ExpectStructsToMatchExcluding(&basicAggregateDef, &resultAggregates[0], "Oid", "TransitionFunction", "PreliminaryFunction", "CombineFunction")
 		})
+		It("creates an aggregate whose name needs quoting", func() {
+			quotedAggregateDef := basicAggregateDef
+			quotedAggregateDef.Name = `"Agg Prefunc"`
+			backup.PrintCreateAggregateStatement(backupfile, tocfile, quotedAggregateDef, funcInfoMap, emptyMetadata)
+
+			testhelper.AssertQueryRuns(connectionPool, buffer.String())
+			defer testhelper.AssertQueryRuns(connectionPool, `DROP AGGREGATE public."Agg Prefunc"(numeric, numeric)`)
+
+			resultAggregates := backup.GetAggregates(connectionPool)
+			Expect(resultAggregates).To(HaveLen(1))
+			structmatcher.ExpectStructsToMatchExcluding(&quotedAggregateDef, &resultAggregates[0], "Oid", "TransitionFunction", "PreliminaryFunction", "CombineFunction")
+		})
 		It("creates an aggregate with an owner, security label, and a comment", func() {
 			aggMetadata := testutils.DefaultMetadata(toc.OBJ_AGGREGATE, false, true, true, includeSecurityLabels)
 			backup.PrintCreateAggregateStatement(backupfile, tocfile, basicAggregateDef, funcInfoMap, aggMetadata)
