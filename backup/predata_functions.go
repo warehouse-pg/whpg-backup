@@ -61,7 +61,7 @@ func PrintFunctionBodyOrPath(metadataFile *utils.FileWithByteCount, funcDef Func
 	 * pg_dump.c for details.
 	 */
 	if funcDef.BinaryPath != "" && funcDef.BinaryPath != "-" {
-		metadataFile.MustPrintf("\n'%s', '%s'\n", funcDef.BinaryPath, funcDef.FunctionBody)
+		metadataFile.MustPrintf("\n'%s', '%s'\n", utils.EscapeSingleQuotes(funcDef.BinaryPath), utils.EscapeSingleQuotes(funcDef.FunctionBody))
 	} else {
 		metadataFile.MustPrintf("\n%s\n", utils.DollarQuoteString(funcDef.FunctionBody))
 	}
@@ -183,7 +183,7 @@ func PrintCreateAggregateStatement(metadataFile *utils.FileWithByteCount, objToc
 		metadataFile.MustPrintf(",\n\tFINALFUNC_EXTRA")
 	}
 	if !aggDef.InitValIsNull {
-		metadataFile.MustPrintf(",\n\tINITCOND = '%s'", aggDef.InitialValue)
+		metadataFile.MustPrintf(",\n\tINITCOND = '%s'", utils.EscapeSingleQuotes(aggDef.InitialValue))
 	}
 	if aggDef.SortOperator != "" {
 		metadataFile.MustPrintf(",\n\tSORTOP = %s.\"%s\"", aggDef.SortOperatorSchema, aggDef.SortOperator)
@@ -216,7 +216,7 @@ func PrintCreateAggregateStatement(metadataFile *utils.FileWithByteCount, objToc
 		metadataFile.MustPrintf(",\n\tMFINALFUNC_EXTRA")
 	}
 	if !aggDef.MInitValIsNull {
-		metadataFile.MustPrintf(",\n\tMINITCOND = '%s'", aggDef.MInitialValue)
+		metadataFile.MustPrintf(",\n\tMINITCOND = '%s'", utils.EscapeSingleQuotes(aggDef.MInitialValue))
 	}
 
 	if connectionPool.Version.AtLeast("7") {
@@ -480,10 +480,10 @@ func PrintCreateServerStatement(metadataFile *utils.FileWithByteCount, objToc *t
 	start := metadataFile.ByteCount
 	metadataFile.MustPrintf("\n\nCREATE SERVER %s", server.Name)
 	if server.Type != "" {
-		metadataFile.MustPrintf("\n\tTYPE '%s'", server.Type)
+		metadataFile.MustPrintf("\n\tTYPE '%s'", utils.EscapeSingleQuotes(server.Type))
 	}
 	if server.Version != "" {
-		metadataFile.MustPrintf("\n\tVERSION '%s'", server.Version)
+		metadataFile.MustPrintf("\n\tVERSION '%s'", utils.EscapeSingleQuotes(server.Version))
 	}
 	metadataFile.MustPrintf("\n\tFOREIGN DATA WRAPPER %s", server.ForeignDataWrapper)
 	if server.Options != "" {

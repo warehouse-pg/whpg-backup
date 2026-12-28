@@ -130,13 +130,9 @@ func GetDatabaseInfo(connectionPool *dbconn.DBConn) Database {
 }
 
 func GetDatabaseGUCs(connectionPool *dbconn.DBConn) []string {
-	//We do not want to quote list type config settings such as search_path and DateStyle
 	query := `
-	SELECT CASE
-		WHEN option_name='search_path' OR option_name = 'DateStyle'
-		THEN ('SET ' || option_name || ' TO ' || option_value)
-		ELSE ('SET ' || option_name || ' TO ''' || option_value || '''')
-	END AS string
+	SELECT option_name AS name,
+		option_value AS value
 	FROM pg_options_to_table((%s))`
 	if connectionPool.Version.Before("6") {
 		subQuery := fmt.Sprintf("SELECT datconfig FROM pg_database WHERE datname = '%s'", utils.EscapeSingleQuotes(connectionPool.DBName))
@@ -145,7 +141,22 @@ func GetDatabaseGUCs(connectionPool *dbconn.DBConn) []string {
 		subQuery := fmt.Sprintf("SELECT setconfig FROM pg_db_role_setting WHERE setrole = 0 AND setdatabase = (SELECT oid FROM pg_database WHERE datname = '%s')", utils.EscapeSingleQuotes(connectionPool.DBName))
 		query = fmt.Sprintf(query, subQuery)
 	}
-	return dbconn.MustSelectStringSlice(connectionPool, query)
+
+	settings := make([]GUCSetting, 0)
+	err := connectionPool.Select(&settings, query)
+	gplog.FatalOnError(err)
+
+	gucs := make([]string, 0, len(settings))
+	for _, setting := range settings {
+		gucs = append(gucs, MakeGUCSetClause(setting.Name, setting.Value))
+	}
+	return gucs
+}
+
+// One name/value item of a config array, as pg_options_to_table() splits it.
+type GUCSetting struct {
+	Name  string
+	Value string
 }
 
 type ResourceQueue struct {
@@ -454,11 +465,8 @@ func GetRoleGUCs(connectionPool *dbconn.DBConn) map[string][]RoleGUC {
 	selectClause := `
 	SELECT rolename,
 		dbname,
-		CASE
-			WHEN option_name='search_path' OR option_name = 'DateStyle'
-			THEN ('SET ' || option_name || ' TO ' || option_value)
-			ELSE ('SET ' || option_name || ' TO ''' || option_value || '''')
-		END AS config`
+		option_name AS name,
+		option_value AS value`
 
 	var gucsForDBQuery string
 	if connectionPool.Version.AtLeast("6") {
@@ -486,13 +494,21 @@ func GetRoleGUCs(connectionPool *dbconn.DBConn) map[string][]RoleGUC {
 
 	query := selectClause + fromClause + whereClause
 
-	results := make([]RoleGUC, 0)
+	results := make([]struct {
+		RoleName string
+		DbName   string
+		GUCSetting
+	}, 0)
 	err := connectionPool.Select(&results, query)
 	gplog.FatalOnError(err)
 
 	resultMap := make(map[string][]RoleGUC)
 	for _, result := range results {
-		resultMap[result.RoleName] = append(resultMap[result.RoleName], result)
+		resultMap[result.RoleName] = append(resultMap[result.RoleName], RoleGUC{
+			RoleName: result.RoleName,
+			DbName:   result.DbName,
+			Config:   MakeGUCSetClause(result.Name, result.Value),
+		})
 	}
 
 	return resultMap
@@ -689,7 +705,7 @@ func GetTablespaces(connectionPool *dbconn.DBConn) []Tablespace {
 	atLeast6Query := `
 	SELECT oid,
 		quote_ident(spcname) AS tablespace,
-		'''' || pg_catalog.pg_tablespace_location(oid)::text || '''' AS filelocation,
+		quote_literal(pg_catalog.pg_tablespace_location(oid)::text) AS filelocation,
 		coalesce(array_to_string(spcoptions, ', '), '') AS options
 	FROM pg_tablespace
 	WHERE spcname != 'pg_default'
@@ -711,7 +727,7 @@ func GetTablespaces(connectionPool *dbconn.DBConn) []Tablespace {
 
 func GetSegmentTablespaces(connectionPool *dbconn.DBConn, Oid uint32) []string {
 	query := fmt.Sprintf(`
-	SELECT 'content'::text || gp_segment_id::text || '=''' || tblspc_loc || '''' AS string
+	SELECT 'content'::text || gp_segment_id::text || '=' || quote_literal(tblspc_loc) AS string
 	FROM gp_tablespace_segment_location(%d)
 	WHERE tblspc_loc != pg_tablespace_location(%d)
 	ORDER BY gp_segment_id;`, Oid, Oid)

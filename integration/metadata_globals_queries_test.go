@@ -34,7 +34,7 @@ var _ = Describe("backup integration tests", func() {
 			results := backup.GetDatabaseGUCs(connectionPool)
 			Expect(results).To(HaveLen(3))
 			Expect(results[0]).To(Equal(`SET enable_nestloop TO 'true'`))
-			Expect(results[1]).To(Equal("SET search_path TO public, pg_catalog"))
+			Expect(results[1]).To(Equal(`SET search_path TO 'public', 'pg_catalog'`))
 			Expect(results[2]).To(Equal(`SET lc_time TO 'C'`))
 		})
 		It("only gets GUCs that are non role specific", func() {
@@ -647,7 +647,7 @@ CREATEEXTTABLE (protocol='gphdfs', type='writable')`
 			expectedRoleConfig := []backup.RoleGUC{
 				{RoleName: "role1", Config: `SET client_min_messages TO 'info'`},
 				{RoleName: "role1", Config: fmt.Sprintf(`SET gp_default_storage_options TO '%s'`, defaultStorageOptionsString)},
-				{RoleName: "role1", Config: `SET search_path TO public`}}
+				{RoleName: "role1", Config: `SET search_path TO 'public'`}}
 
 			Expect(roleConfig).To(ConsistOf(expectedRoleConfig))
 		})
@@ -665,7 +665,7 @@ CREATEEXTTABLE (protocol='gphdfs', type='writable')`
 			Expect(roleConfig).To(HaveLen(2))
 			expectedRoleConfig := []backup.RoleGUC{
 				{RoleName: "role1", DbName: "testdb", Config: `SET client_min_messages TO 'info'`},
-				{RoleName: "role1", DbName: "testdb", Config: `SET search_path TO public`}}
+				{RoleName: "role1", DbName: "testdb", Config: `SET search_path TO 'public'`}}
 
 			Expect(roleConfig).To(ConsistOf(expectedRoleConfig))
 		})

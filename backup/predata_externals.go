@@ -131,7 +131,7 @@ func generateExecuteStatement(extTableDef ExternalTableDefinition) string {
 	switch execType[0] {
 	case "ALL_SEGMENTS": // Default case, don't print anything else
 	case "HOST":
-		executeStatement += fmt.Sprintf(" ON HOST '%s'", execType[1])
+		executeStatement += fmt.Sprintf(" ON HOST '%s'", utils.EscapeSingleQuotes(execType[1]))
 	case "MASTER_ONLY":
 		executeStatement += " ON MASTER"
 	case "COORDINATOR_ONLY":
@@ -286,7 +286,11 @@ func generateLogErrorStatement(extTableDef ExternalTableDefinition) string {
 func PrintExternalTableStatements(metadataFile *utils.FileWithByteCount, tableName string, extTableDef ExternalTableDefinition) {
 	if extTableDef.Type != WRITABLE_WEB {
 		if len(extTableDef.URIs) > 0 {
-			metadataFile.MustPrintf("LOCATION (\n\t'%s'\n)", strings.Join(extTableDef.URIs, "',\n\t'"))
+			uris := make([]string, len(extTableDef.URIs))
+			for i, uri := range extTableDef.URIs {
+				uris[i] = utils.EscapeSingleQuotes(uri)
+			}
+			metadataFile.MustPrintf("LOCATION (\n\t'%s'\n)", strings.Join(uris, "',\n\t'"))
 		}
 	}
 	if extTableDef.Type == READABLE || (extTableDef.Type == WRITABLE_WEB && extTableDef.Protocol == S3) {

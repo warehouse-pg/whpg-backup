@@ -108,6 +108,22 @@ $$add_two_ints$$
 '$libdir/binary', 'add_two_ints'
 `)
 			})
+			It("escapes single quotes in a binary path and link symbol", func() {
+				funcDef.BinaryPath = "$libdir/it's"
+				funcDef.FunctionBody = "sym'; ALTER ROLE eve SUPERUSER; --"
+				backup.PrintFunctionBodyOrPath(backupfile, funcDef)
+				testhelper.ExpectRegexp(buffer, `
+'$libdir/it''s', 'sym''; ALTER ROLE eve SUPERUSER; --'
+`)
+			})
+			It("dollar-quotes a function body that contains every short delimiter", func() {
+				funcDef.FunctionBody = "SELECT 1; $_XXXXXX ALTER ROLE eve SUPERUSER;"
+				funcDef.Language = "sql"
+				backup.PrintFunctionBodyOrPath(backupfile, funcDef)
+				testhelper.ExpectRegexp(buffer, `
+$_XXXXXXX$SELECT 1; $_XXXXXX ALTER ROLE eve SUPERUSER;$_XXXXXXX$
+`)
+			})
 			It("prints a function definition for a function with a one-line function definition", func() {
 				funcDef.FunctionBody = "SELECT $1+$2"
 				funcDef.Language = "sql"
@@ -459,6 +475,19 @@ $_$`)
 	SFUNC = public.mysfunc,
 	STYPE = integer,
 	INITCOND = '0'
+);`)
+		})
+		It("escapes single quotes in initial conditions", func() {
+			aggDefinition.InitialValue = "0'); ALTER ROLE eve SUPERUSER; --"
+			aggDefinition.InitValIsNull = false
+			aggDefinition.MInitialValue = "1'"
+			aggDefinition.MInitValIsNull = false
+			backup.PrintCreateAggregateStatement(backupfile, tocfile, aggDefinition, funcInfoMap, emptyMetadata)
+			testutils.AssertBufferContents(tocfile.PredataEntries, buffer, `CREATE AGGREGATE public.agg_name(integer, integer) (
+	SFUNC = public.mysfunc,
+	STYPE = integer,
+	INITCOND = '0''); ALTER ROLE eve SUPERUSER; --',
+	MINITCOND = '1'''
 );`)
 		})
 		It("prints an aggregate with a sort operator", func() {
@@ -1030,6 +1059,14 @@ GRANT ALL ON LANGUAGE plperl TO testrole;`,
 			testutils.AssertBufferContents(tocfile.PredataEntries, buffer, `CREATE SERVER foreignserver
 	TYPE 'server type'
 	VERSION 'server version'
+	FOREIGN DATA WRAPPER foreignwrapper;`)
+		})
+		It("escapes single quotes in a foreign server type and version", func() {
+			foreignServer := backup.ForeignServer{Oid: 1, Name: "foreignserver", Type: "a'b", Version: "1'; ALTER ROLE eve SUPERUSER; --", ForeignDataWrapper: "foreignwrapper"}
+			backup.PrintCreateServerStatement(backupfile, tocfile, foreignServer, backup.ObjectMetadata{})
+			testutils.AssertBufferContents(tocfile.PredataEntries, buffer, `CREATE SERVER foreignserver
+	TYPE 'a''b'
+	VERSION '1''; ALTER ROLE eve SUPERUSER; --'
 	FOREIGN DATA WRAPPER foreignwrapper;`)
 		})
 	})

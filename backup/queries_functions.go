@@ -114,8 +114,7 @@ func GetFunctions(connectionPool *dbconn.DBConn) []Function {
 			proisstrict,
 			prosecdef,
 			%s
-			coalesce(array_to_string(ARRAY(SELECT 'SET ' || option_name || ' TO ' || option_value
-				FROM pg_options_to_table(proconfig)), ' '), '') AS proconfig,
+			coalesce(proconfig::text, '') AS proconfig,
 			procost,
 			prorows,
 			prodataaccess,
@@ -146,8 +145,7 @@ func GetFunctions(connectionPool *dbconn.DBConn) []Function {
 			proisstrict,
 			prosecdef,
 			%s
-			coalesce(array_to_string(ARRAY(SELECT 'SET ' || option_name || ' TO ' || option_value
-				FROM pg_options_to_table(proconfig)), ' '), '') AS proconfig,
+			coalesce(proconfig::text, '') AS proconfig,
 			procost,
 			prorows,
 			prokind,
@@ -210,63 +208,154 @@ func GetFunctions(connectionPool *dbconn.DBConn) []Function {
 	return verifiedResults
 }
 
+/*
+ * Config arrives as pg_proc.proconfig in array literal form.  Render each of
+ * its "name=value" items as a SET clause, one per line, the way dumpFunc() in
+ * pg_dump does.
+ */
 func PostProcessFunctionConfigs(allFunctions []Function) error {
-	setToNameValuePattern := regexp.MustCompile(`^SET (.*) TO (.*)$`)
-
 	for i, function := range allFunctions {
 		if function.Config == "" {
 			continue
 		}
 
-		captures := setToNameValuePattern.FindStringSubmatch(function.Config)
-		if len(captures) != 3 {
+		var items dbconn.StringArray
+		if err := items.Scan(function.Config); err != nil {
 			return fmt.Errorf("Function config does not match syntax expectations. Function was: %v", function)
 		}
-		gucName := strings.ToLower(captures[1])
-		gucValue := captures[2]
-		quotedValue := QuoteGUCValue(gucName, gucValue)
+		clauses := make([]string, 0, len(items))
+		for _, item := range items {
+			name, value, found := strings.Cut(item, "=")
+			if !found {
+				return fmt.Errorf("Function config does not match syntax expectations. Function was: %v", function)
+			}
+			clauses = append(clauses, MakeGUCSetClause(name, value))
+		}
 
 		// write to struct by referencing the slice rather than the readonly 'function' copy
-		allFunctions[i].Config = fmt.Sprintf(`SET %s TO %s`, gucName, quotedValue)
+		allFunctions[i].Config = strings.Join(clauses, "\n")
 	}
 	return nil
 }
+
+/*
+ * Build "SET name TO value" for a setting stored in a config array
+ * (pg_proc.proconfig, pg_db_role_setting.setconfig, pg_authid.rolconfig).
+ * Both the name and the value come from the catalog and may be set by an
+ * unprivileged user, so neither is written out without quoting.
+ */
+func MakeGUCSetClause(name, value string) string {
+	return fmt.Sprintf("SET %s TO %s", QuoteGUCName(name), QuoteGUCValue(name, value))
+}
+
+/*
+ * GUC names are matched case-insensitively, so the name is lowercased; it is
+ * written as a quoted identifier unless it is a plain lowercase identifier.
+ * Placeholder names contain a dot and are therefore always quoted, which SET
+ * accepts as the same name.
+ */
+func QuoteGUCName(name string) string {
+	name = strings.ToLower(name)
+	if plainGUCNamePattern.MatchString(name) {
+		return name
+	}
+	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
+}
+
+var plainGUCNamePattern = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
 
 func QuoteGUCValue(name, value string) string {
 	/*
 	 * GUC tools have one way to stuff many strings into a single string, with it own
 	 * system of quotation. SQL quotation is different, so we have to unwind the
 	 * GUC quoting system and use the SQL system.
-	 * We are modeling this function after SplitGUCList in psql/dumputils.c
+	 * We are modeling this function after the handling of GUC_LIST_QUOTE
+	 * variables in dumpFunc() in pg_dump.
 	 */
-	var result string
-	if name == "temp_tablespaces" ||
-		name == "session_preload_libraries" ||
-		name == "shared_preload_libraries" ||
-		name == "local_preload_libraries" ||
-		name == "search_path" {
-		strSplit := strings.Split(value, ",")
-		for i, item := range strSplit {
-			item = strings.Trim(item, " ")
-			item = UnescapeDoubleQuote(item)
-			item = `'` + item + `'`
-			strSplit[i] = item
+	switch strings.ToLower(name) {
+	case "temp_tablespaces",
+		"session_preload_libraries",
+		"shared_preload_libraries",
+		"local_preload_libraries",
+		"search_path":
+		if items, ok := SplitGUCList(value); ok {
+			for i, item := range items {
+				items[i] = quoteSQLLiteral(item)
+			}
+			return strings.Join(items, ", ")
 		}
-		result = strings.Join(strSplit, ", ")
-	} else {
-		result = `'` + value + `'`
 	}
-
-	return result
+	return quoteSQLLiteral(value)
 }
 
-func UnescapeDoubleQuote(value string) string {
-	result := value
-	if len(value) > 1 && value[0] == '"' && value[len(value)-1] == '"' {
-		result = value[1 : len(value)-1]
-		result = strings.Replace(result, `""`, `"`, -1)
+/*
+ * Split a GUC_LIST_QUOTE value into its elements, modeled after
+ * SplitGUCList() in fe_utils/string_utils.c: elements are separated by commas,
+ * and an element in double quotes may contain commas and whitespace, with ""
+ * standing for one double quote.  ok is false if the value does not parse,
+ * which the server does not let happen for these variables.
+ */
+func SplitGUCList(value string) (items []string, ok bool) {
+	isSpace := func(c byte) bool {
+		return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v'
 	}
-	return result
+	items = make([]string, 0)
+	i := 0
+	for i < len(value) && isSpace(value[i]) {
+		i++
+	}
+	if i == len(value) {
+		return items, true
+	}
+	for {
+		var item strings.Builder
+		if value[i] == '"' {
+			i++
+			for {
+				end := strings.IndexByte(value[i:], '"')
+				if end < 0 {
+					return nil, false
+				}
+				item.WriteString(value[i : i+end])
+				i += end + 1
+				if i < len(value) && value[i] == '"' {
+					item.WriteByte('"')
+					i++
+					continue
+				}
+				break
+			}
+		} else {
+			start := i
+			for i < len(value) && value[i] != ',' && !isSpace(value[i]) {
+				i++
+			}
+			if start == i {
+				return nil, false
+			}
+			item.WriteString(value[start:i])
+		}
+		items = append(items, item.String())
+
+		for i < len(value) && isSpace(value[i]) {
+			i++
+		}
+		if i == len(value) {
+			return items, true
+		}
+		if value[i] != ',' {
+			return nil, false
+		}
+		i++
+		for i < len(value) && isSpace(value[i]) {
+			i++
+		}
+	}
+}
+
+// Restore runs with standard_conforming_strings on, so doubling the single quotes is enough.
+func quoteSQLLiteral(value string) string {
+	return "'" + utils.EscapeSingleQuotes(value) + "'"
 }
 
 func GetFunctionReturnTypes(connectionPool *dbconn.DBConn) map[uint32]Function {

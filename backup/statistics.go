@@ -321,7 +321,7 @@ func realValues(reals dbconn.StringArray) string {
  */
 func AnyValues(any dbconn.StringArray, typ string) string {
 	if len(any) > 0 {
-		return fmt.Sprintf(`array_in(%s, '%s'::regtype::oid, -1)`, SliceToPostgresArray(any), typ)
+		return fmt.Sprintf(`array_in(%s, '%s'::regtype::oid, -1)`, SliceToPostgresArray(any), utils.EscapeSingleQuotes(typ))
 	}
 	return fmt.Sprintf("NULL")
 }

@@ -71,7 +71,7 @@ var _ = Describe("backup integration create statement tests", func() {
 	Describe("PrintDatabaseGUCs", func() {
 		It("creates database GUCs with correct quoting", func() {
 			enableNestLoopGUC := "SET enable_nestloop TO 'true'"
-			searchPathGUC := "SET search_path TO pg_catalog, public"
+			searchPathGUC := "SET search_path TO 'pg_catalog', 'public'"
 			defaultStorageGUC := "SET gp_default_storage_options TO 'appendonly=true, compresslevel=6, orientation=row, compresstype=none'"
 			if connectionPool.Version.AtLeast("7") {
 				defaultStorageGUC = "SET gp_default_storage_options TO 'compresslevel=6, compresstype=none'"
@@ -86,6 +86,17 @@ var _ = Describe("backup integration create statement tests", func() {
 			defer testhelper.AssertQueryRuns(connectionPool, "ALTER DATABASE testdb RESET gp_default_storage_options")
 			resultGUCs := backup.GetDatabaseGUCs(connectionPool)
 			Expect(resultGUCs).To(Equal(gucs))
+		})
+		It("keeps a database GUC value that contains single quotes", func() {
+			testhelper.AssertQueryRuns(connectionPool, `ALTER DATABASE testdb SET application_name TO 'it''s; x'`)
+			defer testhelper.AssertQueryRuns(connectionPool, "ALTER DATABASE testdb RESET application_name")
+			gucs := backup.GetDatabaseGUCs(connectionPool)
+			Expect(gucs).To(Equal([]string{`SET application_name TO 'it''s; x'`}))
+
+			testhelper.AssertQueryRuns(connectionPool, "ALTER DATABASE testdb RESET application_name")
+			backup.PrintDatabaseGUCs(backupfile, tocfile, gucs, "testdb")
+			testhelper.AssertQueryRuns(connectionPool, buffer.String())
+			Expect(backup.GetDatabaseGUCs(connectionPool)).To(Equal(gucs))
 		})
 	})
 	Describe("PrintCreateResourceQueueStatements", func() {
@@ -472,7 +483,7 @@ var _ = Describe("backup integration create statement tests", func() {
 			roleConfigMap := map[string][]backup.RoleGUC{
 				"testuser": {
 					{RoleName: "testuser", Config: fmt.Sprintf("SET gp_default_storage_options TO '%s'", defaultStorageOptionsString)},
-					{RoleName: "testuser", Config: "SET search_path TO public"}},
+					{RoleName: "testuser", Config: "SET search_path TO 'public'"}},
 			}
 
 			backup.PrintRoleGUCStatements(backupfile, tocfile, roleConfigMap)
@@ -493,7 +504,7 @@ var _ = Describe("backup integration create statement tests", func() {
 			roleConfigMap := map[string][]backup.RoleGUC{
 				"testuser": {
 					{RoleName: "testuser", DbName: "testdb", Config: fmt.Sprintf("SET gp_default_storage_options TO '%s'", defaultStorageOptionsString)},
-					{RoleName: "testuser", DbName: "testdb", Config: "SET search_path TO public"}},
+					{RoleName: "testuser", DbName: "testdb", Config: "SET search_path TO 'public'"}},
 			}
 
 			backup.PrintRoleGUCStatements(backupfile, tocfile, roleConfigMap)

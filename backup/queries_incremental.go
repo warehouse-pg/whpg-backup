@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/greenplum-db/gpbackup/toc"
+	"github.com/greenplum-db/gpbackup/utils"
 	"github.com/warehouse-pg/common-go-libs/dbconn"
 	"github.com/warehouse-pg/common-go-libs/gplog"
 )
@@ -127,7 +128,7 @@ func getModCount(connectionPool *dbconn.DBConn, segTable aoSegTable) int64 {
 	// query the modcount from the segments. Unfortunately, this does give a
 	// false positive if a VACUUM FULL compaction happens on the AO table.
 	atLeast7Query := fmt.Sprintf(`SELECT COALESCE(pg_catalog.sum(modcount), 0) AS modcount FROM gp_dist_random('%s')`,
-		segTable.FQN)
+		utils.EscapeSingleQuotes(segTable.FQN))
 
 	query := ""
 	if connectionPool.Version.Before("7") || segTable.IsCoordinatorOnly {

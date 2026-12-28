@@ -664,7 +664,7 @@ func getTableLocks(table Table) []TableLocks {
 		AND relation = '%s'::regclass
 		AND mode = 'AccessExclusiveLock'
 		ORDER BY a.query_start;
-		`, conn.DBName, table.FQN())
+		`, utils.EscapeSingleQuotes(conn.DBName), utils.EscapeSingleQuotes(table.FQN()))
 	} else {
 		query = fmt.Sprintf(`
 		SELECT c.oid as oid,
@@ -684,7 +684,7 @@ func getTableLocks(table Table) []TableLocks {
 		AND relation = '%s'::regclass
 		AND mode = 'AccessExclusiveLock'
 		ORDER BY a.query_start;
-		`, conn.DBName, table.FQN())
+		`, utils.EscapeSingleQuotes(conn.DBName), utils.EscapeSingleQuotes(table.FQN()))
 	}
 
 	locksResults := make([]TableLocks, 0)

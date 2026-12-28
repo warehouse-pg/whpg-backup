@@ -101,17 +101,20 @@ func WriteToFileAndMakeReadOnly(filename string, contents []byte) error {
 	return file.Close()
 }
 
-// Dollar-quoting logic is based on appendStringLiteralDQ() in pg_dump.
+/*
+ * Dollar-quoting logic is based on appendStringLiteralDQ() in pg_dump.  The
+ * delimiter keeps growing, cycling through the suffix characters, until the
+ * literal does not contain it, so a delimiter is always found.  It is tested
+ * without its trailing $ because a literal ending in $foo must not be quoted
+ * with $foo$.
+ */
 func DollarQuoteString(literal string) string {
-	delimStr := "_XXXXXXX"
-	quoteStr := ""
-	for i := range delimStr {
-		testStr := "$" + delimStr[0:i]
-		if !strings.Contains(literal, testStr) {
-			quoteStr = testStr + "$"
-			break
-		}
+	suffixes := "_XXXXXXX"
+	delim := "$"
+	for next := 0; strings.Contains(literal, delim); next = (next + 1) % len(suffixes) {
+		delim += string(suffixes[next])
 	}
+	quoteStr := delim + "$"
 	return quoteStr + literal + quoteStr
 }
 

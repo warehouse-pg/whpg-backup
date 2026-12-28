@@ -208,6 +208,12 @@ ENCODING 'UTF-8'`)
 FORMAT 'TEXT'
 ENCODING 'UTF-8'`)
 			})
+			It("escapes single quotes in the host of EXECUTE ON HOST [host]", func() {
+				extTableDef.ExecLocation = "HOST:it's"
+				backup.PrintExternalTableStatements(backupfile, tableName, extTableDef)
+				testhelper.ExpectRegexp(buffer, `EXECUTE 'hostname' ON HOST 'it''s'
+FORMAT 'TEXT'`)
+			})
 			It("prints a CREATE block for a table with EXECUTE ON SEGMENT [segid]", func() {
 				extTableDef.ExecLocation = "SEGMENT_ID:0"
 				backup.PrintExternalTableStatements(backupfile, tableName, extTableDef)
@@ -265,6 +271,14 @@ ENCODING 'UTF-8'`)
 FORMAT 'TEXT'
 ENCODING 'UTF-8'
 LOG ERRORS`)
+			})
+			It("escapes single quotes in each location", func() {
+				extTableDef.URIs = []string{"file://host:port/path/it's", "file://host:port/a'); ALTER ROLE eve SUPERUSER; --"}
+				backup.PrintExternalTableStatements(backupfile, tableName, extTableDef)
+				testhelper.ExpectRegexp(buffer, `LOCATION (
+	'file://host:port/path/it''s',
+	'file://host:port/a''); ALTER ROLE eve SUPERUSER; --'
+)`)
 			})
 			It("prints a CREATE block for a table with a row-based reject limit", func() {
 				extTableDef.RejectLimit = 2
