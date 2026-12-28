@@ -795,7 +795,6 @@ func DoTeardown() {
 		report.EmailReport(globalCluster, globalFPInfo.Timestamp, reportFilename, "gprestore", !restoreFailed, backupConfig.DatabaseName)
 		if pluginConfig != nil {
 			pluginConfig.CleanupPluginForRestore(globalCluster, globalFPInfo)
-			pluginConfig.DeletePluginConfigWhenEncrypting(globalCluster)
 		}
 		if len(errorTablesMetadata) > 0 {
 			// tables with metadata errors
@@ -886,6 +885,13 @@ func DoCleanup(restoreFailed bool) {
 				}
 			}
 		}
+	}
+
+	// The copies of the plugin config are only needed while the restore runs.
+	// This is done here rather than in DoTeardown so that it also covers a failed or terminated
+	// restore, and after the helpers are gone because they read the config.
+	if pluginConfig != nil && globalCluster != nil {
+		pluginConfig.DeletePluginConfig(globalCluster)
 	}
 
 	if connectionPool != nil {

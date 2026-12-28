@@ -14,7 +14,6 @@ import (
 	"github.com/pkg/errors"
 	"github.com/warehouse-pg/common-go-libs/cluster"
 	"github.com/warehouse-pg/common-go-libs/gplog"
-	"github.com/warehouse-pg/common-go-libs/iohelper"
 	"github.com/warehouse-pg/common-go-libs/operating"
 	"gopkg.in/yaml.v2"
 )
@@ -27,6 +26,7 @@ type PluginConfig struct {
 	ConfigPath          string            `yaml:"-"`
 	Options             map[string]string `yaml:"options"`
 	backupPluginVersion string            `yaml:"-"`
+	copiedToHosts       bool              `yaml:"-"`
 }
 
 type PluginScope string
@@ -320,12 +320,16 @@ func (plugin *PluginConfig) CopyPluginConfigToAllHosts(c *cluster.Cluster) {
 	if !rsync_exists {
 		gplog.Fatal(errors.New("Failed to find rsync on PATH. Please ensure rsync is installed."), "")
 	}
+	// Set before copying, so that a copy that fails part-way is still cleaned up
+	plugin.copiedToHosts = true
 	remoteOutput := c.GenerateAndExecuteCommand(
 		"Copying plugin config to all hosts",
 		cluster.ON_LOCAL|cluster.ON_HOSTS|cluster.INCLUDE_COORDINATOR,
 		func(contentIDForSegmentOnHost int) string {
 			hostConfigFile := plugin.createHostPluginConfig(contentIDForSegmentOnHost, c)
-			command = fmt.Sprintf("rsync -e ssh %[1]s %s:%s; rm %[1]s", hostConfigFile,
+			// -p carries the owner-only mode of the source over to the copy under /tmp,
+			// instead of leaving it to the remote umask
+			command = fmt.Sprintf("rsync -p -e ssh %[1]s %s:%s; rm %[1]s", hostConfigFile,
 				c.GetHostForContent(contentIDForSegmentOnHost), plugin.ConfigPath)
 			return command
 		})
@@ -340,8 +344,10 @@ func (plugin *PluginConfig) CopyPluginConfigToAllHosts(c *cluster.Cluster) {
 	)
 }
 
-func (plugin *PluginConfig) DeletePluginConfigWhenEncrypting(c *cluster.Cluster) {
-	if !plugin.UsesEncryption() {
+// Removes the copies made by CopyPluginConfigToAllHosts. The file the user passed
+// in is left alone: nothing is removed unless a copy was made.
+func (plugin *PluginConfig) DeletePluginConfig(c *cluster.Cluster) {
+	if !plugin.copiedToHosts {
 		return
 	}
 
@@ -370,7 +376,9 @@ func (plugin *PluginConfig) createHostPluginConfig(contentIDForSegmentOnHost int
 	// copy "general" config file to temp, and add segment-specific PGPORT value
 
 	segmentSpecificConfigFile := plugin.ConfigPath + "_" + strconv.FormatInt(time.Now().UnixNano(), 10) + "_" + strconv.Itoa(contentIDForSegmentOnHost)
-	file := iohelper.MustOpenFileForWriting(segmentSpecificConfigFile)
+	// Owner-only, and never an existing file, as this is written under /tmp
+	file, err := operating.System.OpenFileWrite(segmentSpecificConfigFile, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	gplog.FatalOnError(err)
 
 	// add current pgport as attribute
 	plugin.Options["pgport"] = strconv.Itoa(c.GetPortForContent(contentIDForSegmentOnHost))

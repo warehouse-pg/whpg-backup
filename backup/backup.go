@@ -475,7 +475,6 @@ func DoTeardown() {
 		}
 		if pluginConfig != nil {
 			pluginConfig.CleanupPluginForBackup(globalCluster, globalFPInfo)
-			pluginConfig.DeletePluginConfigWhenEncrypting(globalCluster)
 		}
 	}
 }
@@ -517,6 +516,13 @@ func DoCleanup(backupFailed bool) {
 				gplog.Error("%s", err.Error())
 			}
 		}
+	}
+
+	// The copies of the plugin config are only needed while the backup runs.
+	// This is done here rather than in DoTeardown so that it also covers a failed or terminated
+	// backup, and after the helpers are gone because they read the config.
+	if pluginConfig != nil && globalCluster != nil {
+		pluginConfig.DeletePluginConfig(globalCluster)
 	}
 
 	// The gpbackup_history entry is written to the DB with an "In Progress" status and a preliminary EndTime value

@@ -2,13 +2,17 @@ package backup
 
 import (
 	"errors"
+	"os"
+	"path"
 	"sync"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/greenplum-db/gpbackup/filepath"
 	"github.com/greenplum-db/gpbackup/options"
+	"github.com/greenplum-db/gpbackup/utils"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/spf13/pflag"
+	"github.com/warehouse-pg/common-go-libs/cluster"
 	"github.com/warehouse-pg/common-go-libs/testhelper"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -70,6 +74,54 @@ var _ = Describe("backup internal tests", func() {
 			_ = cmdFlags.Set(options.NO_HISTORY, "true")
 
 			DoCleanup(true)
+		})
+
+		Describe("plugin config copies", func() {
+			var executor *testhelper.TestExecutor
+			var configPath string
+
+			BeforeEach(func() {
+				tempDir, err := os.MkdirTemp("", "gpbackup-plugin-config")
+				Expect(err).ToNot(HaveOccurred())
+				configPath = path.Join(tempDir, "20170101010101_plugin_config.yaml")
+
+				executor = &testhelper.TestExecutor{ClusterOutput: &cluster.RemoteOutput{}}
+				oldCluster, oldPluginConfig := globalCluster, pluginConfig
+				globalCluster = cluster.NewCluster([]cluster.SegConfig{
+					{ContentID: -1, Hostname: "coordinator", DataDir: "/data/gpseg-1"},
+					{ContentID: 0, Hostname: "segment1", DataDir: "/data/gpseg0"},
+				})
+				globalCluster.Executor = executor
+				pluginConfig = &utils.PluginConfig{ExecutablePath: "/a/b/myPlugin", ConfigPath: configPath, Options: map[string]string{}}
+				DeferCleanup(func() {
+					globalCluster, pluginConfig = oldCluster, oldPluginConfig
+					_ = os.RemoveAll(tempDir)
+				})
+
+				globalFPInfo = filepath.FilePathInfo{}
+				connectionPool = nil
+				backupReport = nil
+				_ = cmdFlags.Set(options.NO_HISTORY, "true")
+			})
+
+			It("are removed from all hosts when the backup did not finish normally", func() {
+				pluginConfig.CopyPluginConfigToAllHosts(globalCluster)
+
+				DoCleanup(true)
+
+				Expect(executor.NumClusterExecutions).To(Equal(2))
+				removeCommands := executor.ClusterCommands[1]
+				Expect(removeCommands).To(HaveLen(2))
+				for _, command := range removeCommands {
+					Expect(command.CommandString).To(ContainSubstring("rm -f " + configPath))
+				}
+			})
+
+			It("are not looked for when the config was never copied", func() {
+				DoCleanup(true)
+
+				Expect(executor.NumExecutions).To(Equal(0))
+			})
 		})
 	})
 	Describe("isMissingRelationError", func() {
