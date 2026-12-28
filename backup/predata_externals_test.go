@@ -410,6 +410,72 @@ SEGMENT REJECT LIMIT 2 ROWS`)
 ')`))
 			})
 		})
+		Context("format options containing apostrophes", func() {
+			It("reads a doubled apostrophe in a value as one apostrophe", func() {
+				extTableDef.FormatType = "t"
+				extTableDef.FormatOpts = `delimiter '|' null 'a''b' escape '\'`
+
+				resultStatement := backup.GenerateFormatStatement(extTableDef)
+
+				Expect(resultStatement).To(Equal(`FORMAT 'TEXT' (delimiter E'|' null E'a\'b' escape E'\\')`))
+			})
+			It("leaves out options the server cannot read back, instead of writing their text", func() {
+				extTableDef.FormatType = "t"
+				extTableDef.FormatOpts = `delimiter '|' null 'x' ); SELECT 1; --' escape '\'`
+
+				resultStatement := backup.GenerateFormatStatement(extTableDef)
+
+				Expect(resultStatement).To(Equal(`FORMAT 'TEXT'`))
+			})
+			It("quotes FORCE NOT NULL columns as identifiers", func() {
+				extTableDef.FormatType = "c"
+				extTableDef.FormatOpts = `delimiter ',' null '' escape '"' quote '"' force not null "a, b",c,x;y`
+
+				resultStatement := backup.GenerateFormatStatement(extTableDef)
+
+				Expect(resultStatement).To(Equal(`FORMAT 'CSV' (delimiter E',' null E'' escape E'"' quote E'"' force not null "a, b",c,"x;y")`))
+			})
+			It("keeps FORCE QUOTE * and reads the keyword after a column list", func() {
+				extTableDef.FormatType = "c"
+				extTableDef.FormatOpts = `delimiter ',' null '' escape '"' quote '"' force quote * newline 'LF'`
+
+				resultStatement := backup.GenerateFormatStatement(extTableDef)
+
+				Expect(resultStatement).To(Equal(`FORMAT 'CSV' (delimiter E',' null E'' escape E'"' quote E'"' force quote * newline E'LF')`))
+			})
+			It("leaves out options that WHPG6 stored with an apostrophe in a value", func() {
+				extTableDef.FormatType = "c"
+				extTableDef.FormatOpts = `delimiter ',' null 'it's' escape '"' quote '"' force not null a,"B c","x;y"`
+
+				resultStatement := backup.GenerateFormatStatement(extTableDef)
+
+				Expect(resultStatement).To(Equal(`FORMAT 'CSV'`))
+			})
+			It("reads a quote character of a single apostrophe at the end", func() {
+				extTableDef.FormatType = "c"
+				extTableDef.FormatOpts = `delimiter ',' null '' escape '"' quote '''`
+
+				resultStatement := backup.GenerateFormatStatement(extTableDef)
+
+				Expect(resultStatement).To(Equal(`FORMAT 'CSV' (delimiter E',' null E'' escape E'"' quote E'\'')`))
+			})
+			It("quotes a CUSTOM key that holds a space", func() {
+				extTableDef.FormatType = "b"
+				extTableDef.FormatOpts = `formatter 'fixedwidth_in' my<gpx20>key 'v' `
+
+				resultStatement := backup.GenerateFormatStatement(extTableDef)
+
+				Expect(resultStatement).To(Equal(`FORMAT 'CUSTOM' (formatter = E'fixedwidth_in', "my key" = E'v')`))
+			})
+			It("leaves out CUSTOM options the server cannot read back", func() {
+				extTableDef.FormatType = "b"
+				extTableDef.FormatOpts = `formatter 'fixedwidth_in' a '2' foo 'a' b; c' my<gpx20>key 'v' `
+
+				resultStatement := backup.GenerateFormatStatement(extTableDef)
+
+				Expect(resultStatement).To(Equal(`FORMAT 'CUSTOM'`))
+			})
+		})
 		Context("AVRO format", func() {
 			It("generates a FORMAT statement with no options provided", func() {
 				extTableDef.FormatType = "a"
