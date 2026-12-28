@@ -112,6 +112,15 @@ SET baz TO 'abc'`))
 			Expect(result).To(Equal(`'a''b', 'c'`))
 		})
 	})
+	Describe("QuoteGUCValue of a list setting that does not split", func() {
+		It("quotes the whole value when it ends with a separator", func() {
+			Expect(backup.QuoteGUCValue("search_path", "x,")).To(Equal(`'x,'`))
+		})
+		It("writes an empty list as one empty element", func() {
+			Expect(backup.QuoteGUCValue("search_path", "")).To(Equal(`''`))
+			Expect(backup.MakeGUCSetClause("search_path", "")).To(Equal(`SET search_path TO ''`))
+		})
+	})
 	Describe("SplitGUCList", func() {
 		It("returns no elements for an empty or blank value", func() {
 			items, ok := backup.SplitGUCList("  ")
@@ -120,6 +129,12 @@ SET baz TO 'abc'`))
 		})
 		It("rejects an empty unquoted element", func() {
 			_, ok := backup.SplitGUCList("a,,b")
+			Expect(ok).To(BeFalse())
+		})
+		It("rejects a trailing separator", func() {
+			_, ok := backup.SplitGUCList("a, ")
+			Expect(ok).To(BeFalse())
+			_, ok = backup.SplitGUCList("a,")
 			Expect(ok).To(BeFalse())
 		})
 		It("rejects text after a quoted element that is not a separator", func() {

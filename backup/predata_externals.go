@@ -149,7 +149,7 @@ func generateExecuteStatement(extTableDef ExternalTableDefinition) string {
 	return executeStatement
 }
 
-// One option of an external table's FORMAT clause, as the server holds it.
+// One option of an external table's FORMAT clause, as the server wrote it.
 type externalFormatOption struct {
 	Name    string
 	Value   string
@@ -159,12 +159,14 @@ type externalFormatOption struct {
 /*
  * The format options of an external table, read from pg_exttable.fmtopts.
  * The server writes that text with each value between apostrophes and does
- * not escape it, so a value can contain an apostrophe followed by a space,
- * and the text cannot be split at the apostrophes.  It is read with the rules
- * the server itself uses to read it back (parseCopyFormatString() and
- * parseCustomFormatString() in fileam.c), which decide the values the
- * external table really has.  ok is false when the server could not read it
- * either.
+ * not escape it (transformFormatOpts() in exttablecmds.c), so a value can
+ * contain an apostrophe followed by a space, and the text cannot be split at
+ * the apostrophes.  The options are taken to be any that the server writes as
+ * exactly this text, so that the restored table gets the same text and reads
+ * it the same way.  Text in another layout, which older versions may have
+ * written, is read with the rules the server uses to read it back
+ * (parseCopyFormatString() and parseCustomFormatString() in fileam.c).  ok is
+ * false when neither applies, which also means the server cannot read it.
  *
  * Only external tables of GPDB 5 and 6 come here: in GPDB 7+ an external
  * table is a foreign table and is written as one, with its options quoted
@@ -173,9 +175,132 @@ type externalFormatOption struct {
 func getExternalFormatOptions(extTableDef ExternalTableDefinition) (options []externalFormatOption, ok bool) {
 	scanner := &fmtoptsScanner{text: extTableDef.FormatOpts}
 	if extTableDef.FormatType == "t" || extTableDef.FormatType == "c" {
+		if options, ok = splitWrittenCopyFormatOptions(extTableDef.FormatOpts); ok {
+			return options, true
+		}
 		return scanner.parseCopyFormatOptions()
 	}
+	if options, ok = splitWrittenCustomFormatOptions(extTableDef.FormatOpts); ok {
+		return options, true
+	}
 	return scanner.parseCustomFormatOptions()
+}
+
+const fmtoptsIdentifierPattern = `(?:[a-z_][a-z0-9_]*|"(?:[^"]|"")*")`
+const fmtoptsIdentifierListPattern = fmtoptsIdentifierPattern + `(?:,` + fmtoptsIdentifierPattern + `)*`
+
+/*
+ * The layout transformFormatOpts() writes for TEXT and CSV.  Only the NULL
+ * string can contain any character; the other values are single characters,
+ * OFF, or a newline name, and the columns are written with quote_identifier().
+ */
+var writtenCopyFormatOptionsPattern = regexp.MustCompile(`(?s)^delimiter '(.|(?i:off))' null '(.*)' escape '(.|(?i:off))'` +
+	`(?: quote '(.)')?( header)?( fill missing fields)?` +
+	`(?: force not null (` + fmtoptsIdentifierListPattern + `))?` +
+	`(?: force quote (` + fmtoptsIdentifierListPattern + `|\*))?` +
+	`(?: newline '([A-Za-z]+)')?$`)
+
+var fmtoptsIdentifierRegexp = regexp.MustCompile(fmtoptsIdentifierPattern)
+
+func splitWrittenCopyFormatOptions(text string) (options []externalFormatOption, ok bool) {
+	match := writtenCopyFormatOptionsPattern.FindStringSubmatchIndex(text)
+	if match == nil {
+		return nil, false
+	}
+	group := func(i int) (string, bool) {
+		if match[2*i] < 0 {
+			return "", false
+		}
+		return text[match[2*i]:match[2*i+1]], true
+	}
+	columns := func(list string) []string {
+		names := fmtoptsIdentifierRegexp.FindAllString(list, -1)
+		for i, name := range names {
+			if name[0] == '"' {
+				names[i] = strings.ReplaceAll(name[1:len(name)-1], `""`, `"`)
+			}
+		}
+		return names
+	}
+	options = make([]externalFormatOption, 0)
+	for i, name := range []string{"delimiter", "null", "escape", "quote"} {
+		if value, found := group(i + 1); found {
+			options = append(options, externalFormatOption{Name: name, Value: value})
+		}
+	}
+	if _, found := group(5); found {
+		options = append(options, externalFormatOption{Name: "header"})
+	}
+	if _, found := group(6); found {
+		options = append(options, externalFormatOption{Name: "fill_missing_fields"})
+	}
+	if list, found := group(7); found {
+		options = append(options, externalFormatOption{Name: "force_not_null", Columns: columns(list)})
+	}
+	if list, found := group(8); found {
+		if list == "*" {
+			options = append(options, externalFormatOption{Name: "force_quote", Columns: []string{"*"}})
+		} else {
+			options = append(options, externalFormatOption{Name: "force_quote", Columns: columns(list)})
+		}
+	}
+	if value, found := group(9); found {
+		options = append(options, externalFormatOption{Name: "newline", Value: value})
+	}
+	return options, true
+}
+
+// Longest name the parser keeps for an option key (NAMEDATALEN - 1)
+const maxFormatOptionKeyLength = 63
+
+/*
+ * transformFormatOpts() writes the options of CUSTOM as "key 'value' " each,
+ * with a space in a key written as <gpx20> (MPP-14467), and requires exactly
+ * one formatter option.  Finds options that it writes as exactly this text,
+ * taking the shortest value where there is a choice.
+ */
+func splitWrittenCustomFormatOptions(text string) (options []externalFormatOption, ok bool) {
+	type state struct {
+		pos           int
+		haveFormatter bool
+	}
+	failed := make(map[state]bool)
+	var split func(pos int, haveFormatter bool) ([]externalFormatOption, bool)
+	split = func(pos int, haveFormatter bool) ([]externalFormatOption, bool) {
+		if pos == len(text) {
+			return []externalFormatOption{}, haveFormatter
+		}
+		if failed[state{pos, haveFormatter}] {
+			return nil, false
+		}
+		keyLength := strings.IndexByte(text[pos:], ' ')
+		if keyLength > 0 && strings.HasPrefix(text[pos+keyLength:], " '") {
+			key := strings.ReplaceAll(text[pos:pos+keyLength], "<gpx20>", " ")
+			isFormatter := key == "formatter"
+			if len(key) <= maxFormatOptionKeyLength && (!isFormatter || !haveFormatter) {
+				valueStart := pos + keyLength + 2
+				for end := valueStart; end < len(text); end++ {
+					if text[end] != '\'' {
+						continue
+					}
+					next := end + 1
+					if next < len(text) {
+						if text[next] != ' ' {
+							continue
+						}
+						next++
+					}
+					if rest, ok := split(next, haveFormatter || isFormatter); ok {
+						option := externalFormatOption{Name: key, Value: text[valueStart:end]}
+						return append([]externalFormatOption{option}, rest...), true
+					}
+				}
+			}
+		}
+		failed[state{pos, haveFormatter}] = true
+		return nil, false
+	}
+	return split(0, false)
 }
 
 /*
@@ -242,43 +367,31 @@ func (s *fmtoptsScanner) next(delim string, quote byte) string {
 }
 
 /*
- * Returns the next value, which strtokx2() reads with the apostrophe as quote
- * character and strip_quotes() then unquotes.  ok is false at the end, and
- * for an E'' string, which the server never writes there.
+ * Returns the next value as the server wrote it: the token that strtokx2()
+ * reads with the apostrophe as quote character, without the apostrophes the
+ * server put around it.  A doubled apostrophe inside is kept, as the server
+ * wrote the value with it.  ok is false at the end, and for an E'' string,
+ * which the server never writes there.
  */
 func (s *fmtoptsScanner) nextValue() (value string, ok bool) {
 	token := s.next("", '\'')
 	if token == "" || ((token[0] == 'E' || token[0] == 'e') && len(token) > 1 && token[1] == '\'') {
 		return "", false
 	}
-	return stripQuotes(token, '\''), true
-}
-
-// Port of strip_quotes() in fileam.c, with no escape character.
-func stripQuotes(token string, quote byte) string {
-	var result strings.Builder
-	i := 0
-	if i < len(token) && token[i] == quote {
-		i++
-	}
-	for i < len(token) {
-		if token[i] == quote && i+1 == len(token) {
-			break
+	if token[0] == '\'' {
+		token = token[1:]
+		if len(token) > 0 && token[len(token)-1] == '\'' {
+			token = token[:len(token)-1]
 		}
-		if token[i] == quote && token[i+1] == quote {
-			i++
-		}
-		result.WriteByte(token[i])
-		i++
 	}
-	return result.String()
+	return token, true
 }
 
 /*
  * Reads a FORCE NOT NULL or FORCE QUOTE column list.  The server writes each
- * column with quote_identifier(); a quoted one is unquoted here and quoted
- * again on output, and any other token is taken as a column name as it is.
- * Returns the token that follows the list, which is the next keyword.
+ * column with quote_identifier(); a quoted one is unquoted here, and any
+ * other token is taken as a column name as it is.  Returns the token that
+ * follows the list, which is the next keyword.
  */
 func (s *fmtoptsScanner) nextColumns(allowStar bool) (columns []string, following string, ok bool) {
 	columns = make([]string, 0)
@@ -365,19 +478,19 @@ func (s *fmtoptsScanner) parseCustomFormatOptions() (options []externalFormatOpt
 	return options, true
 }
 
-// Every value is written as an E” string, so it reads the same whatever standard_conforming_strings is.
+// Every value is written as an escape string (E-prefixed), so it reads the same whatever standard_conforming_strings is.
 func formatOptionValue(value string) string {
 	value = strings.ReplaceAll(value, `\`, `\\`)
 	value = strings.ReplaceAll(value, `'`, `\'`)
 	return "E'" + value + "'"
 }
 
-var plainIdentifierPattern = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
-
+/*
+ * Column names and CUSTOM keys are always written as quoted identifiers: the
+ * text holds them as they are, and a quoted one is neither folded to lower
+ * case nor read as a keyword.
+ */
 func formatOptionIdentifier(name string) string {
-	if plainIdentifierPattern.MatchString(name) {
-		return name
-	}
 	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
 }
 
@@ -412,7 +525,8 @@ func formatOptionsClause(formatType string, options []externalFormatOption) stri
 			case "force_quote":
 				clauses = append(clauses, "force quote "+formatOptionColumns(option.Columns))
 			default:
-				clauses = append(clauses, formatOptionIdentifier(option.Name)+" "+formatOptionValue(option.Value))
+				// delimiter, null, quote, escape or newline: a keyword of the syntax
+				clauses = append(clauses, option.Name+" "+formatOptionValue(option.Value))
 			}
 		} else {
 			clauses = append(clauses, formatOptionIdentifier(option.Name)+" = "+formatOptionValue(option.Value))

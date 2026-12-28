@@ -279,6 +279,13 @@ func QuoteGUCValue(name, value string) string {
 		"local_preload_libraries",
 		"search_path":
 		if items, ok := SplitGUCList(value); ok {
+			/*
+			 * SET does not take an empty list; '' sets the list to one
+			 * empty name, which matches nothing either.
+			 */
+			if len(items) == 0 {
+				return "''"
+			}
 			for i, item := range items {
 				items[i] = quoteSQLLiteral(item)
 			}
@@ -349,6 +356,9 @@ func SplitGUCList(value string) (items []string, ok bool) {
 		i++
 		for i < len(value) && isSpace(value[i]) {
 			i++
+		}
+		if i == len(value) {
+			return nil, false
 		}
 	}
 }
