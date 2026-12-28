@@ -92,7 +92,8 @@ func DoSetup() {
 		gplog.FatalOnError(err)
 		configFilename := path.Base(pluginConfig.ConfigPath)
 		configDirname := path.Dir(pluginConfig.ConfigPath)
-		pluginConfig.ConfigPath = path.Join(configDirname, timestamp+"_"+configFilename)
+		// The PID keeps the copy apart from that of another run started in the same second
+		pluginConfig.ConfigPath = path.Join(configDirname, fmt.Sprintf("%s_%d_%s", timestamp, operating.System.Getpid(), configFilename))
 		_ = cmdFlags.Set(options.PLUGIN_CONFIG, pluginConfig.ConfigPath)
 		gplog.Debug("Plugin config path: %s", pluginConfig.ConfigPath)
 	}
@@ -475,7 +476,6 @@ func DoTeardown() {
 		}
 		if pluginConfig != nil {
 			pluginConfig.CleanupPluginForBackup(globalCluster, globalFPInfo)
-			pluginConfig.DeletePluginConfigWhenEncrypting(globalCluster)
 		}
 	}
 }
@@ -489,6 +489,13 @@ func DoCleanup(backupFailed bool) {
 		}
 		if connectionPool != nil {
 			connectionPool.Close()
+		}
+		// The copies of the plugin config are only needed while the backup runs. This is
+		// the last step, so that it runs even when an earlier one panics, comes after the
+		// helpers that read the config, and cannot hold up the history update or the lock
+		// release; it is bounded because it also runs after a signal.
+		if pluginConfig != nil && globalCluster != nil {
+			pluginConfig.DeletePluginConfig(globalCluster, cleanupTimeout)
 		}
 		gplog.Info("Cleanup complete")
 		CleanupGroup.Done()
