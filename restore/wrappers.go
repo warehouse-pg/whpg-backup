@@ -2,7 +2,6 @@ package restore
 
 import (
 	"fmt"
-	path "path/filepath"
 	"strconv"
 	"strings"
 
@@ -210,12 +209,6 @@ func RecoverMetadataFilesUsingPlugin() {
 	var err error
 	pluginConfig, err = utils.ReadPluginConfig(MustGetFlagString(options.PLUGIN_CONFIG))
 	gplog.FatalOnError(err)
-	configFilename := path.Base(pluginConfig.ConfigPath)
-	configDirname := path.Dir(pluginConfig.ConfigPath)
-	// The PID keeps the copy apart from that of another run started in the same second
-	pluginConfig.ConfigPath = path.Join(configDirname, fmt.Sprintf("%s_%d_%s", history.CurrentTimestamp(), operating.System.Getpid(), configFilename))
-	_ = cmdFlags.Set(options.PLUGIN_CONFIG, pluginConfig.ConfigPath)
-	gplog.Info("plugin config path: %s", pluginConfig.ConfigPath)
 
 	pluginConfig.CheckPluginExistsOnAllHosts(globalCluster)
 
@@ -224,6 +217,8 @@ func RecoverMetadataFilesUsingPlugin() {
 	pluginConfig.SetBackupPluginVersion(timestamp, historicalPluginVersion)
 
 	pluginConfig.CopyPluginConfigToAllHosts(globalCluster)
+	_ = cmdFlags.Set(options.PLUGIN_CONFIG, pluginConfig.ConfigPath)
+	gplog.Info("plugin config path: %s", pluginConfig.ConfigPath)
 	pluginConfig.SetupPluginForRestore(globalCluster, globalFPInfo)
 
 	metadataFiles := []string{globalFPInfo.GetConfigFilePath(), globalFPInfo.GetMetadataFilePath(),

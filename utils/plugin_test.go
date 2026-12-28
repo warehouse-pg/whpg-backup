@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io/ioutil"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -38,9 +39,36 @@ func (e *stuckExecutor) ExecuteClusterCommandWithRetries(scope cluster.Scope, co
 	return &cluster.RemoteOutput{}
 }
 
+// Keeps the mode and the contents of each host config at the time the copy commands
+// run, as CopyPluginConfigToAllHosts removes the files once they are copied.
+type stagingExecutor struct {
+	*testhelper.TestExecutor
+	modes    map[int]os.FileMode
+	contents map[int]string
+}
+
+var rsyncSource = regexp.MustCompile(`rsync -p -e ssh (\S+) `)
+
+func (e *stagingExecutor) ExecuteClusterCommandWithRetries(scope cluster.Scope, commandList []cluster.ShellCommand, maxAttempts int, retrySleep time.Duration) *cluster.RemoteOutput {
+	for _, command := range commandList {
+		rs := rsyncSource.FindStringSubmatch(command.CommandString)
+		if rs == nil {
+			continue
+		}
+		info, err := os.Stat(rs[1])
+		Expect(err).To(Not(HaveOccurred()))
+		e.modes[command.Content] = info.Mode().Perm()
+		contents, err := os.ReadFile(rs[1])
+		Expect(err).To(Not(HaveOccurred()))
+		e.contents[command.Content] = string(contents)
+	}
+	return e.TestExecutor.ExecuteClusterCommandWithRetries(scope, commandList, maxAttempts, retrySleep)
+}
+
 var _ = Describe("utils/plugin tests", func() {
 	var testCluster *cluster.Cluster
 	var executor testhelper.TestExecutor
+	var staging *stagingExecutor
 	var subject utils.PluginConfig
 	var tempDir string
 
@@ -77,21 +105,14 @@ var _ = Describe("utils/plugin tests", func() {
 			{ContentID: 0, DataDir: filepath.Join(tempDir, "seg0"), Hostname: "segment1", Port: 101},
 			{ContentID: 1, DataDir: filepath.Join(tempDir, "seg1"), Hostname: "segment2", Port: 102},
 		})
-		testCluster.Executor = &executor
+		staging = &stagingExecutor{TestExecutor: &executor, modes: map[int]os.FileMode{}, contents: map[int]string{}}
+		testCluster.Executor = staging
 	})
 	AfterEach(func() {
 		err := os.RemoveAll(tempDir)
 		Expect(err).To(Not(HaveOccurred()))
-		_ = os.Remove(subject.ConfigPath)
-		confDir := filepath.Dir(subject.ConfigPath)
-		confFileName := filepath.Base(subject.ConfigPath)
-		files, _ := ioutil.ReadDir(confDir)
-		for _, f := range files {
-			match, _ := filepath.Match(confFileName+"*", f.Name())
-			if match {
-				_ = os.Remove(confDir + "/" + f.Name())
-			}
-		}
+		// Written by some tests; the host configs are removed by CopyPluginConfigToAllHosts
+		_ = os.Remove("/tmp/my_plugin_config.yaml")
 	})
 	Describe("plugin versions via CheckPluginExistsOnAllHosts()", func() {
 		It(" generates the correct commands", func() {
@@ -132,50 +153,106 @@ options:
 			subject.SetBackupPluginVersion("myTimestamp", "my.test.version")
 			subject.CopyPluginConfigToAllHosts(testCluster)
 
-			Expect(executor.NumClusterExecutions).To(Equal(1))
-			cc := executor.ClusterCommands[0]
+			Expect(executor.NumClusterExecutions).To(Equal(2))
+			copyDir := regexp.QuoteMeta(filepath.Dir(subject.ConfigPath))
+			cc := executor.ClusterCommands[1]
 			Expect(len(cc)).To(Equal(3))
 			Expect(cc[0].Content).To(Equal(-1))
-			Expect(cc[0].CommandString).To(MatchRegexp(`rsync -p -e ssh .*-1 coordinator:\/tmp\/my_plugin_config\.yaml; rm .*-1`))
+			Expect(cc[0].CommandString).To(MatchRegexp(`rsync -p -e ssh \S+-1 coordinator:` + copyDir + `/my_plugin_config\.yaml$`))
 			Expect(cc[1].Content).To(Equal(0))
-			Expect(cc[1].CommandString).To(MatchRegexp(`rsync -p -e ssh .*0 segment1:\/tmp\/my_plugin_config\.yaml; rm .*0`))
+			Expect(cc[1].CommandString).To(MatchRegexp(`rsync -p -e ssh \S+0 segment1:` + copyDir + `/my_plugin_config\.yaml$`))
 			Expect(cc[2].Content).To(Equal(1))
-			Expect(cc[2].CommandString).To(MatchRegexp(`rsync -p -e ssh .*1 segment2:\/tmp\/my_plugin_config\.yaml; rm .*1`))
-
-			rgx := regexp.MustCompile(`rsync -p -e ssh (.*-1) coordinator:\/tmp\/my_plugin_config\.yaml; rm .*-1`)
-			rs := rgx.FindStringSubmatch(cc[0].CommandString)
-			coordinatorConfigPath := rs[1]
-			rgx = regexp.MustCompile(`rsync -p -e ssh (.*0) segment1:\/tmp\/my_plugin_config\.yaml; rm .*0`)
-			rs = rgx.FindStringSubmatch(cc[1].CommandString)
-			segmentOneConfigPath := rs[1]
-			rgx = regexp.MustCompile(`rsync -p -e ssh (.*1) segment2:\/tmp\/my_plugin_config\.yaml; rm .*1`)
-			rs = rgx.FindStringSubmatch(cc[2].CommandString)
-			segmentTwoConfigPath := rs[1]
+			Expect(cc[2].CommandString).To(MatchRegexp(`rsync -p -e ssh \S+1 segment2:` + copyDir + `/my_plugin_config\.yaml$`))
 
 			// check contents
-			contents := strings.Join(iohelper.MustReadLinesFromFile(coordinatorConfigPath), "\n")
-			Expect(contents).To(ContainSubstring("\n  pgport: \"100\""))
-			Expect(contents).To(ContainSubstring("\n  backup_plugin_version: my.test.version"))
-			contents = strings.Join(iohelper.MustReadLinesFromFile(segmentOneConfigPath), "\n")
-			Expect(contents).To(ContainSubstring("\n  pgport: \"101\""))
-			Expect(contents).To(ContainSubstring("\n  backup_plugin_version: my.test.version"))
-			contents = strings.Join(iohelper.MustReadLinesFromFile(segmentTwoConfigPath), "\n")
-			Expect(contents).To(ContainSubstring("\n  pgport: \"102\""))
-			Expect(contents).To(ContainSubstring("\n  backup_plugin_version: my.test.version"))
+			Expect(staging.contents[-1]).To(ContainSubstring("\n  pgport: \"100\""))
+			Expect(staging.contents[-1]).To(ContainSubstring("\n  backup_plugin_version: my.test.version"))
+			Expect(staging.contents[0]).To(ContainSubstring("\n  pgport: \"101\""))
+			Expect(staging.contents[0]).To(ContainSubstring("\n  backup_plugin_version: my.test.version"))
+			Expect(staging.contents[1]).To(ContainSubstring("\n  pgport: \"102\""))
+			Expect(staging.contents[1]).To(ContainSubstring("\n  backup_plugin_version: my.test.version"))
 		})
 		It("makes the host configs readable by their owner only", func() {
 			subject.CopyPluginConfigToAllHosts(testCluster)
 
+			Expect(staging.modes).To(HaveLen(3))
+			for _, mode := range staging.modes {
+				Expect(mode).To(Equal(os.FileMode(0600)))
+			}
+		})
+		It("removes the host configs once they are copied", func() {
+			subject.CopyPluginConfigToAllHosts(testCluster)
+
+			cc := executor.ClusterCommands[1]
+			Expect(cc).To(HaveLen(3))
+			for _, command := range cc {
+				rs := rsyncSource.FindStringSubmatch(command.CommandString)
+				Expect(rs).To(HaveLen(2))
+				_, err := os.Stat(rs[1])
+				Expect(os.IsNotExist(err)).To(BeTrue())
+			}
+		})
+		It("copies to a new directory that only the owner can open, at the same path on every host", func() {
+			subject.CopyPluginConfigToAllHosts(testCluster)
+
+			copyDir := filepath.Dir(subject.ConfigPath)
+			Expect(copyDir).To(MatchRegexp(`^/tmp/gpbackup_plugin_config_[0-9a-f]{16}$`))
+			Expect(filepath.Base(subject.ConfigPath)).To(Equal("my_plugin_config.yaml"))
 			cc := executor.ClusterCommands[0]
 			Expect(cc).To(HaveLen(3))
-			rgx := regexp.MustCompile(`rsync -p -e ssh (\S+) `)
 			for _, command := range cc {
-				rs := rgx.FindStringSubmatch(command.CommandString)
-				Expect(rs).To(HaveLen(2))
-				info, err := os.Stat(rs[1])
-				Expect(err).To(Not(HaveOccurred()))
-				Expect(info.Mode().Perm()).To(Equal(os.FileMode(0600)))
+				Expect(command.CommandString).To(ContainSubstring("mkdir -m 0700 " + copyDir + " "))
 			}
+		})
+		It("uses a directory of its own for every run", func() {
+			other := utils.PluginConfig{ExecutablePath: "/a/b/myPlugin", ConfigPath: subject.ConfigPath, Options: map[string]string{}}
+
+			subject.CopyPluginConfigToAllHosts(testCluster)
+			other.CopyPluginConfigToAllHosts(testCluster)
+
+			Expect(filepath.Dir(other.ConfigPath)).To(Not(Equal(filepath.Dir(subject.ConfigPath))))
+		})
+		It("creates the directory only where nothing has the name, or where an earlier attempt made it", func() {
+			subject.CopyPluginConfigToAllHosts(testCluster)
+			// The coordinator runs the command locally: run it in a scratch directory
+			copyDir := filepath.Dir(subject.ConfigPath)
+			mkdirCommand := executor.ClusterCommands[0][0].Command.Args
+			Expect(mkdirCommand[:2]).To(Equal([]string{"bash", "-c"}))
+			runMkdir := func(dir string) error {
+				return exec.Command("bash", "-c", strings.ReplaceAll(mkdirCommand[2], copyDir, dir)).Run()
+			}
+
+			newDir := filepath.Join(tempDir, "new")
+			Expect(runMkdir(newDir)).To(Succeed())
+			info, err := os.Lstat(newDir)
+			Expect(err).To(Not(HaveOccurred()))
+			Expect(info.IsDir()).To(BeTrue())
+			Expect(info.Mode().Perm()).To(Equal(os.FileMode(0700)))
+
+			// A retry after an ssh error finds the directory of the first attempt
+			Expect(runMkdir(newDir)).To(Succeed())
+
+			file := filepath.Join(tempDir, "file")
+			Expect(os.WriteFile(file, []byte("executablepath: /bin/sh"), 0644)).To(Succeed())
+			Expect(runMkdir(file)).To(Not(Succeed()))
+
+			link := filepath.Join(tempDir, "link")
+			Expect(os.Symlink(newDir, link)).To(Succeed())
+			Expect(runMkdir(link)).To(Not(Succeed()))
+		})
+		It("fails when the directory cannot be created on a host", func() {
+			executor.ClusterOutputs = nil
+			executor.ClusterOutput = &cluster.RemoteOutput{NumErrors: 1}
+
+			defer testhelper.ShouldPanicWithMessage("Unable to create plugin config directory /tmp/gpbackup_plugin_config_")
+			subject.CopyPluginConfigToAllHosts(testCluster)
+		})
+		It("fails when the copy to a host fails", func() {
+			executor.ClusterOutputs = []*cluster.RemoteOutput{{}, {NumErrors: 1}}
+			executor.UseLastOutput = false
+
+			defer testhelper.ShouldPanicWithMessage("Unable to copy plugin config")
+			subject.CopyPluginConfigToAllHosts(testCluster)
 		})
 		When("copying for a plugin with encryption", func() {
 			It("copies the encryption key", func() {
@@ -200,24 +277,10 @@ options:
 				subject.CopyPluginConfigToAllHosts(testCluster)
 
 				// check contents
-				cc := executor.ClusterCommands[0]
-				rgx := regexp.MustCompile(`rsync -p -e ssh (.*-1) coordinator:\/tmp\/my_plugin_config\.yaml; rm .*-1`)
-				rs := rgx.FindStringSubmatch(cc[0].CommandString)
-				coordinatorConfigPath := rs[1]
-				rgx = regexp.MustCompile(`rsync -p -e ssh (.*0) segment1:\/tmp\/my_plugin_config\.yaml; rm .*0`)
-				rs = rgx.FindStringSubmatch(cc[1].CommandString)
-				segmentOneConfigPath := rs[1]
-				rgx = regexp.MustCompile(`rsync -p -e ssh (.*1) segment2:\/tmp\/my_plugin_config\.yaml; rm .*1`)
-				rs = rgx.FindStringSubmatch(cc[2].CommandString)
-				segmentTwoConfigPath := rs[1]
-
-				// check contents
-				contents := strings.Join(iohelper.MustReadLinesFromFile(coordinatorConfigPath), "\n")
-				Expect(contents).To(ContainSubstring("\n  gpbackup_fake_plugin: \"0123456789\""))
-				contents = strings.Join(iohelper.MustReadLinesFromFile(segmentOneConfigPath), "\n")
-				Expect(contents).To(ContainSubstring("\n  gpbackup_fake_plugin: \"0123456789\""))
-				contents = strings.Join(iohelper.MustReadLinesFromFile(segmentTwoConfigPath), "\n")
-				Expect(contents).To(ContainSubstring("\n  gpbackup_fake_plugin: \"0123456789\""))
+				Expect(staging.contents).To(HaveLen(3))
+				for _, contents := range staging.contents {
+					Expect(contents).To(ContainSubstring("\n  gpbackup_fake_plugin: \"0123456789\""))
+				}
 			})
 			It("writes a stdout message when encrypt key is not found", func() {
 				subject.Options["password_encryption"] = "on"
@@ -368,15 +431,16 @@ options:
 
 				subject.DeletePluginConfig(testCluster, 10*time.Second)
 
-				Expect(executor.NumClusterExecutions).To(Equal(2))
-				cc := executor.ClusterCommands[1]
+				Expect(executor.NumClusterExecutions).To(Equal(3))
+				removeCommand := "rm -rf " + filepath.Dir(subject.ConfigPath)
+				cc := executor.ClusterCommands[2]
 				Expect(len(cc)).To(Equal(3))
 				Expect(cc[0].Content).To(Equal(-1))
-				Expect(cc[0].CommandString).To(ContainSubstring("rm -f /tmp/my_plugin_config.yaml"))
+				Expect(cc[0].CommandString).To(HaveSuffix(removeCommand))
 				Expect(cc[1].Content).To(Equal(0))
-				Expect(cc[1].CommandString).To(ContainSubstring("rm -f /tmp/my_plugin_config.yaml"))
+				Expect(cc[1].CommandString).To(HaveSuffix(removeCommand))
 				Expect(cc[2].Content).To(Equal(1))
-				Expect(cc[2].CommandString).To(ContainSubstring("rm -f /tmp/my_plugin_config.yaml"))
+				Expect(cc[2].CommandString).To(HaveSuffix(removeCommand))
 			})
 		})
 		When("the config was never copied", func() {
@@ -397,7 +461,7 @@ options:
 				subject.DeletePluginConfig(testCluster, time.Second)
 
 				Expect(time.Since(start)).To(BeNumerically("<", 5*time.Second))
-				Expect(string(logfile.Contents())).To(ContainSubstring("Timeout of 1s reached while removing plugin config /tmp/my_plugin_config.yaml from all hosts."))
+				Expect(string(logfile.Contents())).To(ContainSubstring(fmt.Sprintf("Timeout of 1s reached while removing plugin config %s from all hosts.", subject.ConfigPath)))
 			})
 		})
 		When("removing the copies panics", func() {
@@ -407,7 +471,7 @@ options:
 
 				subject.DeletePluginConfig(testCluster, 10*time.Second)
 
-				Expect(string(logfile.Contents())).To(ContainSubstring("Unable to remove plugin config /tmp/my_plugin_config.yaml from all hosts: ssh failed"))
+				Expect(string(logfile.Contents())).To(ContainSubstring(fmt.Sprintf("Unable to remove plugin config %s from all hosts: ssh failed", subject.ConfigPath)))
 			})
 		})
 	})

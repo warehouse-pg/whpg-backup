@@ -147,6 +147,14 @@ var _ = Describe("agent remote", func() {
 			cc := testExecutor.ClusterCommands[0]
 			Expect(cc[1].CommandString).To(ContainSubstring("--verbosity %d", gplog.LOGDEBUG))
 		})
+		It("passes the path of the plugin config copy as it is, not a name under /tmp", func() {
+			wasTerminated := false
+			configCopy := "/tmp/gpbackup_plugin_config_0123456789abcdef/pluginConfigFile.yml"
+			utils.StartGpbackupHelpers(testCluster, fpInfo, "operation", configCopy, " compressStr", false, false, &wasTerminated, 1, true, false, 0, 0, gplog.LOGINFO)
+
+			cc := testExecutor.ClusterCommands[0]
+			Expect(cc[1].CommandString).To(ContainSubstring(" --plugin-config " + configCopy + " "))
+		})
 	})
 	Describe("CheckAgentErrorsOnSegments", func() {
 		It("constructs the correct ssh call to check for the existance of an error file on each segment", func() {

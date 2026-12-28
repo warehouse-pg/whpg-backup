@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	path "path/filepath"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -90,12 +89,6 @@ func DoSetup() {
 	if pluginConfigFlag != "" {
 		pluginConfig, err = utils.ReadPluginConfig(pluginConfigFlag)
 		gplog.FatalOnError(err)
-		configFilename := path.Base(pluginConfig.ConfigPath)
-		configDirname := path.Dir(pluginConfig.ConfigPath)
-		// The PID keeps the copy apart from that of another run started in the same second
-		pluginConfig.ConfigPath = path.Join(configDirname, fmt.Sprintf("%s_%d_%s", timestamp, operating.System.Getpid(), configFilename))
-		_ = cmdFlags.Set(options.PLUGIN_CONFIG, pluginConfig.ConfigPath)
-		gplog.Debug("Plugin config path: %s", pluginConfig.ConfigPath)
 	}
 
 	initializeBackupReport(*opts)
@@ -103,6 +96,8 @@ func DoSetup() {
 	if pluginConfigFlag != "" {
 		backupReport.PluginVersion = pluginConfig.CheckPluginExistsOnAllHosts(globalCluster)
 		pluginConfig.CopyPluginConfigToAllHosts(globalCluster)
+		_ = cmdFlags.Set(options.PLUGIN_CONFIG, pluginConfig.ConfigPath)
+		gplog.Debug("Plugin config path: %s", pluginConfig.ConfigPath)
 		pluginConfig.SetupPluginForBackup(globalCluster, globalFPInfo)
 	}
 }
