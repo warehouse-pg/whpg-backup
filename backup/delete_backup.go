@@ -169,9 +169,6 @@ func setupDeletionTargets(coordinatorDataDir string, pluginConfigPath string) (*
 		var err error
 		pluginConfig, err = utils.ReadPluginConfig(pluginConfigPath)
 		gplog.FatalOnError(err)
-		// DeleteBackup execs the plugin locally only, so skip ReadPluginConfig's /tmp copy (never
-		// populated here) and use the given path directly.
-		pluginConfig.ConfigPath = pluginConfigPath
 	}
 
 	// Only local (non-plugin) backups need cluster topology to find files to remove.

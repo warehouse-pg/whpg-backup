@@ -3,7 +3,6 @@ package utils
 import (
 	"fmt"
 	"io"
-	path "path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -157,8 +156,8 @@ func StartGpbackupHelpers(c *cluster.Cluster, fpInfo filepath.FilePathInfo, oper
 	gphomePath := operating.System.Getenv("GPHOME")
 	pluginStr := ""
 	if pluginConfigFile != "" {
-		_, configFilename := path.Split(pluginConfigFile)
-		pluginStr = fmt.Sprintf(" --plugin-config /tmp/%s", configFilename)
+		// The copy that CopyPluginConfigToAllHosts made, at the same path on every host
+		pluginStr = fmt.Sprintf(" --plugin-config %s", pluginConfigFile)
 	}
 	onErrorContinueStr := ""
 	if onErrorContinue {

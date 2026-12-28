@@ -102,7 +102,6 @@ func fetchPluginFile(bc *history.BackupConfig, path string) {
 
 	pluginConfig, err := utils.ReadPluginConfig(pluginConfigPath)
 	gplog.FatalOnError(err)
-	pluginConfig.ConfigPath = pluginConfigPath
 	pluginConfig.MustRestoreFile(path)
 }
 

@@ -109,11 +109,11 @@ var _ = Describe("backup internal tests", func() {
 
 				DoCleanup(true)
 
-				Expect(executor.NumClusterExecutions).To(Equal(2))
-				removeCommands := executor.ClusterCommands[1]
+				Expect(executor.NumClusterExecutions).To(Equal(3))
+				removeCommands := executor.ClusterCommands[2]
 				Expect(removeCommands).To(HaveLen(2))
 				for _, command := range removeCommands {
-					Expect(command.CommandString).To(ContainSubstring("rm -f " + configPath))
+					Expect(command.CommandString).To(HaveSuffix("rm -rf " + path.Dir(pluginConfig.ConfigPath)))
 				}
 			})
 
@@ -126,11 +126,11 @@ var _ = Describe("backup internal tests", func() {
 				DoCleanup(true)
 
 				Expect(string(log.Contents())).To(ContainSubstring("Encountered error during cleanup"))
-				Expect(executor.NumClusterExecutions).To(Equal(2))
-				removeCommands := executor.ClusterCommands[1]
+				Expect(executor.NumClusterExecutions).To(Equal(3))
+				removeCommands := executor.ClusterCommands[2]
 				Expect(removeCommands).To(HaveLen(2))
 				for _, command := range removeCommands {
-					Expect(command.CommandString).To(ContainSubstring("rm -f " + configPath))
+					Expect(command.CommandString).To(HaveSuffix("rm -rf " + path.Dir(pluginConfig.ConfigPath)))
 				}
 			})
 

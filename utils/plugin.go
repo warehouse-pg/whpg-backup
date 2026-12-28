@@ -1,6 +1,8 @@
 package utils
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"os/exec"
@@ -26,7 +28,7 @@ type PluginConfig struct {
 	ConfigPath          string            `yaml:"-"`
 	Options             map[string]string `yaml:"options"`
 	backupPluginVersion string            `yaml:"-"`
-	copiedToHosts       bool              `yaml:"-"`
+	copyDir             string            `yaml:"-"`
 }
 
 type PluginScope string
@@ -65,8 +67,7 @@ func ReadPluginConfig(configFile string) (*PluginConfig, error) {
 	if err != nil {
 		return nil, err
 	}
-	configFilename := path.Base(configFile)
-	config.ConfigPath = path.Join("/tmp", configFilename)
+	config.ConfigPath = configFile
 	return config, nil
 }
 
@@ -320,21 +321,69 @@ func (plugin *PluginConfig) CopyPluginConfigToAllHosts(c *cluster.Cluster) {
 	if !rsync_exists {
 		gplog.Fatal(errors.New("Failed to find rsync on PATH. Please ensure rsync is installed."), "")
 	}
-	// Set before copying, so that a copy that fails part-way is still cleaned up
-	plugin.copiedToHosts = true
+	copyDir, err := newPluginConfigCopyDir()
+	gplog.FatalOnError(err)
+	// Set before creating it, so that a copy that fails part-way is still cleaned up.
+	// From here on the plugin, the helpers and the hooks use the copy, at the same
+	// path on every host.
+	plugin.copyDir = copyDir
+	plugin.ConfigPath = path.Join(copyDir, path.Base(plugin.ConfigPath))
+	plugin.createCopyDirOnAllHosts(c)
+
+	var hostConfigFiles []string
+	defer func() {
+		for _, hostConfigFile := range hostConfigFiles {
+			_ = os.Remove(hostConfigFile)
+		}
+	}()
 	remoteOutput := c.GenerateAndExecuteCommand(
 		"Copying plugin config to all hosts",
 		cluster.ON_LOCAL|cluster.ON_HOSTS|cluster.INCLUDE_COORDINATOR,
 		func(contentIDForSegmentOnHost int) string {
 			hostConfigFile := plugin.createHostPluginConfig(contentIDForSegmentOnHost, c)
-			// -p carries the owner-only mode of the source over to the copy under /tmp,
-			// instead of leaving it to the remote umask
-			command = fmt.Sprintf("rsync -p -e ssh %[1]s %s:%s; rm %[1]s", hostConfigFile,
+			hostConfigFiles = append(hostConfigFiles, hostConfigFile)
+			// -p carries the owner-only mode of the source over to the copy, instead of
+			// leaving it to the remote umask. Nothing follows rsync, so a failed copy
+			// fails the command, and the run.
+			command = fmt.Sprintf("rsync -p -e ssh %s %s:%s", hostConfigFile,
 				c.GetHostForContent(contentIDForSegmentOnHost), plugin.ConfigPath)
 			return command
 		})
 	gplog.Debug("%s", command)
 	errMsg := "Unable to copy plugin config"
+	c.CheckClusterError(
+		remoteOutput,
+		errMsg,
+		func(contentID int) string {
+			return errMsg
+		},
+	)
+}
+
+// The copies go to a directory under /tmp that is new for each run. Its name has a
+// random part, so that two runs never share it.
+func newPluginConfigCopyDir() (string, error) {
+	token := make([]byte, 8)
+	if _, err := rand.Read(token); err != nil {
+		return "", errors.Wrap(err, "Unable to generate a name for the plugin config directory")
+	}
+	return path.Join("/tmp", "gpbackup_plugin_config_"+hex.EncodeToString(token)), nil
+}
+
+// Creates the directory for the copies on every host, accessible by its owner only.
+func (plugin *PluginConfig) createCopyDirOnAllHosts(c *cluster.Cluster) {
+	// mkdir fails when the name exists, whoever created it. The command is retried
+	// after an ssh error, so a directory may already be there from an earlier attempt:
+	// accept it only when it is a directory, not a link, and the current user owns it.
+	command := fmt.Sprintf("mkdir -m 0700 %[1]s || { [ -d %[1]s ] && [ ! -L %[1]s ] && [ -O %[1]s ]; }", plugin.copyDir)
+	remoteOutput := c.GenerateAndExecuteCommand(
+		"Creating plugin config directory on all hosts",
+		cluster.ON_HOSTS|cluster.INCLUDE_COORDINATOR,
+		func(contentIDForSegmentOnHost int) string {
+			return command
+		})
+	gplog.Debug("%s", command)
+	errMsg := fmt.Sprintf("Unable to create plugin config directory %s", plugin.copyDir)
 	c.CheckClusterError(
 		remoteOutput,
 		errMsg,
@@ -351,7 +400,7 @@ func (plugin *PluginConfig) CopyPluginConfigToAllHosts(c *cluster.Cluster) {
 // exit or panic: it gives up after timeout when a host does not answer, and a
 // failure is only logged.
 func (plugin *PluginConfig) DeletePluginConfig(c *cluster.Cluster, timeout time.Duration) {
-	if !plugin.copiedToHosts {
+	if plugin.copyDir == "" {
 		return
 	}
 
@@ -375,7 +424,7 @@ func (plugin *PluginConfig) DeletePluginConfig(c *cluster.Cluster, timeout time.
 func (plugin *PluginConfig) deletePluginConfigOnAllHosts(c *cluster.Cluster) {
 	verboseMsg := "Removing plugin config from all hosts"
 	scope := cluster.ON_HOSTS | cluster.INCLUDE_COORDINATOR
-	command := fmt.Sprintf("rm -f %s", plugin.ConfigPath)
+	command := fmt.Sprintf("rm -rf %s", plugin.copyDir)
 	f := func(contentIDForSegmentOnHost int) string {
 		return command
 	}
@@ -397,11 +446,6 @@ func (plugin *PluginConfig) createHostPluginConfig(contentIDForSegmentOnHost int
 	c *cluster.Cluster) string {
 	// copy "general" config file to temp, and add segment-specific PGPORT value
 
-	segmentSpecificConfigFile := plugin.ConfigPath + "_" + strconv.FormatInt(time.Now().UnixNano(), 10) + "_" + strconv.Itoa(contentIDForSegmentOnHost)
-	// Owner-only, and never an existing file, as this is written under /tmp
-	file, err := operating.System.OpenFileWrite(segmentSpecificConfigFile, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	gplog.FatalOnError(err)
-
 	// add current pgport as attribute
 	plugin.Options["pgport"] = strconv.Itoa(c.GetPortForContent(contentIDForSegmentOnHost))
 	plugin.Options["backup_plugin_version"] = plugin.BackupPluginVersion()
@@ -421,10 +465,21 @@ func (plugin *PluginConfig) createHostPluginConfig(contentIDForSegmentOnHost int
 	}
 	out, err := yaml.Marshal(plugin)
 	gplog.FatalOnError(err)
+
+	// A new file, owner-only, under a random name in the temporary directory. It is
+	// created last and removed if writing it fails, so that a failure leaves nothing
+	// behind: the caller removes only the files this returns.
+	file, err := os.CreateTemp("", path.Base(plugin.ConfigPath)+"_*_"+strconv.Itoa(contentIDForSegmentOnHost))
+	gplog.FatalOnError(err)
+	segmentSpecificConfigFile := file.Name()
 	bytes, err := file.Write(out)
-	gplog.FatalOnError(err)
-	err = file.Close()
-	gplog.FatalOnError(err)
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		_ = os.Remove(segmentSpecificConfigFile)
+		gplog.FatalOnError(err)
+	}
 	gplog.Debug("Wrote %d bytes to plugin config %s", bytes, segmentSpecificConfigFile)
 	return segmentSpecificConfigFile
 }
