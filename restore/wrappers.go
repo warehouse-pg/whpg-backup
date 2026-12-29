@@ -74,6 +74,13 @@ func CreateConnectionPool(unquotedDBName string) {
 		connectionPool.MustConnect(MustGetFlagInt(options.JOBS))
 	}
 	utils.ValidateGPDBVersionCompatibility(connectionPool)
+
+	// The string literals in the metadata have only their apostrophes doubled.
+	// Set this here so that it also covers the connection to the postgres
+	// database, which restores the global objects.
+	for i := 0; i < connectionPool.NumConns; i++ {
+		connectionPool.MustExec("SET standard_conforming_strings TO on", i)
+	}
 }
 
 func InitializeConnectionPool(backupTimestamp string, restoreTimestamp string, unquotedDBName string) {
@@ -86,7 +93,6 @@ SET gp_default_storage_options='';
 SET statement_timeout = 0;
 SET check_function_bodies = false;
 SET client_min_messages = error;
-SET standard_conforming_strings = on;
 SET default_with_oids = off;
 `
 

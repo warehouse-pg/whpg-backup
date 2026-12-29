@@ -810,7 +810,7 @@ func GetProceduralLanguages(connectionPool *dbconn.DBConn) []ProceduralLanguage 
 	query := fmt.Sprintf(`
 	SELECT oid,
 		quote_ident(l.lanname) AS name,
-		pg_get_userbyid(l.lanowner) AS owner,
+		quote_ident(pg_get_userbyid(l.lanowner)) AS owner,
 		l.lanispl,
 		l.lanpltrusted,
 		l.lanplcallfoid::regprocedure::oid,

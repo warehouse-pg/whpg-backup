@@ -856,6 +856,21 @@ LANGUAGE SQL`)
 			Expect(resultProcLangs).To(HaveLen(1))
 			structmatcher.ExpectStructsToMatchExcluding(&expectedPlpythonInfo, &resultProcLangs[0], "Oid", "Owner")
 		})
+		It("quotes the owner of a procedural language", func() {
+			testhelper.AssertQueryRuns(connectionPool, `CREATE ROLE "Lang Owner" SUPERUSER`)
+			defer testhelper.AssertQueryRuns(connectionPool, `DROP ROLE "Lang Owner"`)
+			testhelper.AssertQueryRuns(connectionPool, "CREATE LANGUAGE test_owner_lang HANDLER pg_catalog.plpgsql_call_handler")
+			defer testhelper.AssertQueryRuns(connectionPool, "DROP LANGUAGE test_owner_lang")
+			testhelper.AssertQueryRuns(connectionPool, `ALTER LANGUAGE test_owner_lang OWNER TO "Lang Owner"`)
+
+			for _, result := range backup.GetProceduralLanguages(connectionPool) {
+				if result.Name == "test_owner_lang" {
+					Expect(result.Owner).To(Equal(`"Lang Owner"`))
+					return
+				}
+			}
+			Fail("Language test_owner_lang not found in list")
+		})
 	})
 	Describe("GetConversions", func() {
 		// PG19 removed the MULE_INTERNAL encoding; use a conversion pair that
