@@ -67,10 +67,10 @@ func PrintCreateDatabaseStatement(metadataFile *utils.FileWithByteCount, tocfile
 		}
 	}
 	if db.Collate != "" && (db.Collate != defaultDB.Collate) {
-		metadataFile.MustPrintf(" LC_COLLATE '%s'", db.Collate)
+		metadataFile.MustPrintf(" LC_COLLATE '%s'", utils.EscapeSingleQuotes(db.Collate))
 	}
 	if db.CType != "" && (db.CType != defaultDB.CType) {
-		metadataFile.MustPrintf(" LC_CTYPE '%s'", db.CType)
+		metadataFile.MustPrintf(" LC_CTYPE '%s'", utils.EscapeSingleQuotes(db.CType))
 	}
 	metadataFile.MustPrintf(";")
 
@@ -358,7 +358,7 @@ func PrintCreateRoleStatements(metadataFile *utils.FileWithByteCount, objToc *to
 		}
 
 		if role.Password != "" {
-			attrs = append(attrs, fmt.Sprintf("PASSWORD '%s'", role.Password))
+			attrs = append(attrs, fmt.Sprintf("PASSWORD '%s'", utils.EscapeSingleQuotes(role.Password)))
 		}
 
 		if role.ValidUntil != "" {

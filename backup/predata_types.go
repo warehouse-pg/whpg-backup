@@ -112,7 +112,7 @@ func PrintCreateBaseTypeStatement(metadataFile *utils.FileWithByteCount, objToc 
 		}
 	}
 	if base.DefaultVal != "" {
-		metadataFile.MustPrintf(",\n\tDEFAULT = '%s'", base.DefaultVal)
+		metadataFile.MustPrintf(",\n\tDEFAULT = '%s'", utils.EscapeSingleQuotes(base.DefaultVal))
 	}
 	if base.Element != "" {
 		metadataFile.MustPrintf(",\n\tELEMENT = %s", base.Element)
@@ -121,10 +121,10 @@ func PrintCreateBaseTypeStatement(metadataFile *utils.FileWithByteCount, objToc 
 		metadataFile.MustPrintf(",\n\tSUBSCRIPT = %s", base.Subscript)
 	}
 	if base.Delimiter != "" {
-		metadataFile.MustPrintf(",\n\tDELIMITER = '%s'", base.Delimiter)
+		metadataFile.MustPrintf(",\n\tDELIMITER = '%s'", utils.EscapeSingleQuotes(base.Delimiter))
 	}
 	if base.Category != "U" {
-		metadataFile.MustPrintf(",\n\tCATEGORY = '%s'", base.Category)
+		metadataFile.MustPrintf(",\n\tCATEGORY = '%s'", utils.EscapeSingleQuotes(base.Category))
 	}
 	if base.Preferred {
 		metadataFile.MustPrintf(",\n\tPREFERRED = true")
@@ -222,7 +222,7 @@ func PrintCreateCollationStatements(metadataFile *utils.FileWithByteCount, objTo
 		if collation.Locale != "" {
 			metadataFile.MustPrintf("\nCREATE COLLATION %s (LOCALE = '%s'", collation.FQN(), utils.EscapeSingleQuotes(collation.Locale))
 		} else {
-			metadataFile.MustPrintf("\nCREATE COLLATION %s (LC_COLLATE = '%s', LC_CTYPE = '%s'", collation.FQN(), collation.Collate, collation.Ctype)
+			metadataFile.MustPrintf("\nCREATE COLLATION %s (LC_COLLATE = '%s', LC_CTYPE = '%s'", collation.FQN(), utils.EscapeSingleQuotes(collation.Collate), utils.EscapeSingleQuotes(collation.Ctype))
 		}
 		if collation.Provider != "" {
 			providerOption := ""

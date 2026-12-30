@@ -329,7 +329,7 @@ func GetSequenceDefinition(connectionPool *dbconn.DBConn, seqName string) Sequen
 			s.seqcycle AS iscycled,
 			r.is_called AS iscalled
 		FROM %s r
-		JOIN pg_sequence s ON s.seqrelid = '%s'::regclass::oid;`, seqName, seqName)
+		JOIN pg_sequence s ON s.seqrelid = '%s'::regclass::oid;`, seqName, utils.EscapeSingleQuotes(seqName))
 
 	query := ""
 	if connectionPool.Version.Before("7") {

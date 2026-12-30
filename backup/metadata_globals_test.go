@@ -41,6 +41,12 @@ var _ = Describe("backup/metadata_globals tests", func() {
 			testutils.ExpectEntry(tocfile.GlobalEntries, 0, "", "", `"table"`, toc.OBJ_DATABASE)
 			testutils.AssertBufferContents(tocfile.GlobalEntries, buffer, `CREATE DATABASE "table" TEMPLATE template0;`)
 		})
+		It("escapes single quotes in a database's collate and ctype", func() {
+			db := backup.Database{Oid: 1, Name: "testdb", Tablespace: "pg_default", Collate: "c'1", CType: "c'2"}
+			emptyMetadataMap := backup.MetadataMap{}
+			backup.PrintCreateDatabaseStatement(backupfile, tocfile, emptyDB, db, emptyMetadataMap)
+			testutils.AssertBufferContents(tocfile.GlobalEntries, buffer, `CREATE DATABASE testdb TEMPLATE template0 LC_COLLATE 'c''1' LC_CTYPE 'c''2';`)
+		})
 		It("prints a CREATE DATABASE statement with privileges, an owner, security label, and a comment", func() {
 			db := backup.Database{Oid: 1, Name: "testdb", Tablespace: "pg_default"}
 			dbMetadataMap := testutils.DefaultMetadataMap(toc.OBJ_DATABASE, true, true, true, true)

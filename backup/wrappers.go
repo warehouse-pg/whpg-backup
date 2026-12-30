@@ -90,6 +90,8 @@ func initializeConnectionPool(timestamp string) {
 func SetSessionGUCs(connNum int) {
 	// These GUCs ensure the dumps portability accross systems
 	connectionPool.MustExec("SET search_path TO pg_catalog", connNum)
+	// Catalog text is put into string literals with only its apostrophes doubled
+	connectionPool.MustExec("SET standard_conforming_strings TO on", connNum)
 	connectionPool.MustExec("SET statement_timeout = 0", connNum)
 	connectionPool.MustExec("SET DATESTYLE = ISO", connNum)
 	connectionPool.MustExec("SET enable_mergejoin TO off", connNum)
@@ -668,7 +670,7 @@ func backupDatabaseGUCs(metadataFile *utils.FileWithByteCount) {
 	gplog.Verbose("Writing Database Configuration Parameters to metadata file")
 	databaseGucs := GetDatabaseGUCs(connectionPool)
 	objectCounts["Database GUCs"] = len(databaseGucs)
-	PrintDatabaseGUCs(metadataFile, globalTOC, databaseGucs, connectionPool.DBName)
+	PrintDatabaseGUCs(metadataFile, globalTOC, databaseGucs, backupReport.DatabaseName)
 }
 
 func backupResourceQueues(metadataFile *utils.FileWithByteCount) {

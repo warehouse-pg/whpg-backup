@@ -16,7 +16,7 @@ var _ = Describe("backup/queries_acl tests", func() {
 	Describe("PostProcessFunctionConfigs", func() {
 		It("returns correct value for search_path", func() {
 			allFunctions := []backup.Function{
-				{Config: "SET SEARCH_PATH TO bar"},
+				{Config: "{SEARCH_PATH=bar}"},
 			}
 			err := backup.PostProcessFunctionConfigs(allFunctions)
 			Expect(err).ToNot(HaveOccurred())
@@ -24,24 +24,66 @@ var _ = Describe("backup/queries_acl tests", func() {
 		})
 		It("returns error when function config does not parse", func() {
 			allFunctions := []backup.Function{
-				{Config: "SET foo blah blah blah"},
+				{Config: "{foo blah blah blah}"},
 			}
 			err := backup.PostProcessFunctionConfigs(allFunctions)
 			Expect(err).To(HaveOccurred())
 		})
-		// pending: known bug, multiple GUCs in one function are not handled
-		PIt("returns correct value for multiple GUCs in one function", func() {
+		It("returns one SET clause per line for multiple GUCs in one function", func() {
 			allFunctions := []backup.Function{
-				// not clear how the native pg_proc.proconfig field will translate into our Config attribute: assuming we get 2 separate strings
-				{Config: `SET search_path TO bar, blah
-SET BAZ TO abc`},
+				{Config: `{"search_path=bar, blah",BAZ=abc}`},
 			}
 			err := backup.PostProcessFunctionConfigs(allFunctions)
 			Expect(err).ToNot(HaveOccurred())
-			// expecting separate lines stored in the Config attribute;
-			// this may not be the perfect solution, TBD: may want to have it become a slice of strings
-			Expect(allFunctions[0].Config).To(Equal(`SET search_path TO 'bar', blah
-SET baz to abc`))
+			Expect(allFunctions[0].Config).To(Equal(`SET search_path TO 'bar', 'blah'
+SET baz TO 'abc'`))
+		})
+		It("splits each item at its first equals sign only", func() {
+			allFunctions := []backup.Function{
+				{Config: `{"application_name=a=b TO c"}`},
+			}
+			err := backup.PostProcessFunctionConfigs(allFunctions)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(allFunctions[0].Config).To(Equal(`SET application_name TO 'a=b TO c'`))
+		})
+		It("returns error when function config is not an array", func() {
+			allFunctions := []backup.Function{
+				{Config: "SET foo TO bar"},
+			}
+			err := backup.PostProcessFunctionConfigs(allFunctions)
+			Expect(err).To(HaveOccurred())
+		})
+		It("unescapes array quoting before quoting the value for SQL", func() {
+			allFunctions := []backup.Function{
+				{Config: `{"application_name=x' \"y\" \\z"}`},
+			}
+			err := backup.PostProcessFunctionConfigs(allFunctions)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(allFunctions[0].Config).To(Equal(`SET application_name TO 'x'' "y" \z'`))
+		})
+		It("leaves Config empty for a function with no settings", func() {
+			allFunctions := []backup.Function{{}}
+			err := backup.PostProcessFunctionConfigs(allFunctions)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(allFunctions[0].Config).To(Equal(""))
+		})
+	})
+	Describe("MakeGUCSetClause", func() {
+		It("escapes single quotes in a value so it cannot end the literal", func() {
+			result := backup.MakeGUCSetClause("application_name", `x'; ALTER ROLE eve SUPERUSER; --`)
+			Expect(result).To(Equal(`SET application_name TO 'x''; ALTER ROLE eve SUPERUSER; --'`))
+		})
+		It("quotes a name that is not a plain identifier", func() {
+			result := backup.MakeGUCSetClause(`a.b TO 'x'; ALTER ROLE eve SUPERUSER; --"`, "v")
+			Expect(result).To(Equal(`SET "a.b to 'x'; alter role eve superuser; --""" TO 'v'`))
+		})
+		It("quotes a placeholder name as one identifier", func() {
+			result := backup.MakeGUCSetClause("myext.Setting", "v")
+			Expect(result).To(Equal(`SET "myext.setting" TO 'v'`))
+		})
+		It("quotes each element of search_path when the list holds quotes and semicolons", func() {
+			result := backup.MakeGUCSetClause("search_path", `'x,y';ALTER/**/ROLE/**/eve/**/SUPERUSER;--`)
+			Expect(result).To(Equal(`SET search_path TO '''x', 'y'';ALTER/**/ROLE/**/eve/**/SUPERUSER;--'`))
 		})
 	})
 	Describe("QuoteGUCValue", func() {
@@ -57,23 +99,52 @@ SET baz to abc`))
 			result := backup.QuoteGUCValue("temp_tablespaces", `"tables""pace1%",     tablespace2`)
 			Expect(result).To(Equal(`'tables"pace1%', 'tablespace2'`))
 		})
+		It("keeps a comma inside a double-quoted list element", func() {
+			result := backup.QuoteGUCValue("search_path", `"a, b", c`)
+			Expect(result).To(Equal(`'a, b', 'c'`))
+		})
+		It("quotes the whole value when a list does not parse", func() {
+			result := backup.QuoteGUCValue("search_path", `"a'b`)
+			Expect(result).To(Equal(`'"a''b'`))
+		})
+		It("escapes single quotes in a list element", func() {
+			result := backup.QuoteGUCValue("search_path", `"a'b", c`)
+			Expect(result).To(Equal(`'a''b', 'c'`))
+		})
 	})
-	Describe("UnescapeDoubleQuote", func() {
-		It("removes outside quotes", func() {
-			result := backup.UnescapeDoubleQuote(`"foo"`)
-			Expect(result).To(Equal(`foo`))
+	Describe("QuoteGUCValue of a list setting that does not split", func() {
+		It("quotes the whole value when it ends with a separator", func() {
+			Expect(backup.QuoteGUCValue("search_path", "x,")).To(Equal(`'x,'`))
 		})
-		It("does nothing if string has no quotes surrounding it", func() {
-			result := backup.UnescapeDoubleQuote(`foo`)
-			Expect(result).To(Equal(`foo`))
+		It("writes an empty list as one empty element", func() {
+			Expect(backup.QuoteGUCValue("search_path", "")).To(Equal(`''`))
+			Expect(backup.MakeGUCSetClause("search_path", "")).To(Equal(`SET search_path TO ''`))
 		})
-		It("removes outside quotes and unescapes embedded quote", func() {
-			result := backup.UnescapeDoubleQuote(`"foo"""`)
-			Expect(result).To(Equal(`foo"`))
+	})
+	Describe("SplitGUCList", func() {
+		It("returns no elements for an empty or blank value", func() {
+			items, ok := backup.SplitGUCList("  ")
+			Expect(ok).To(BeTrue())
+			Expect(items).To(BeEmpty())
 		})
-		It("removes outside quotes and unescapes multiple embedded quotes", func() {
-			result := backup.UnescapeDoubleQuote(`"""foo"""`)
-			Expect(result).To(Equal(`"foo"`))
+		It("rejects an empty unquoted element", func() {
+			_, ok := backup.SplitGUCList("a,,b")
+			Expect(ok).To(BeFalse())
+		})
+		It("rejects a trailing separator", func() {
+			_, ok := backup.SplitGUCList("a, ")
+			Expect(ok).To(BeFalse())
+			_, ok = backup.SplitGUCList("a,")
+			Expect(ok).To(BeFalse())
+		})
+		It("rejects text after a quoted element that is not a separator", func() {
+			_, ok := backup.SplitGUCList(`"a"b`)
+			Expect(ok).To(BeFalse())
+		})
+		It("splits quoted and unquoted elements", func() {
+			items, ok := backup.SplitGUCList(`"""a""", b ,"c d"`)
+			Expect(ok).To(BeTrue())
+			Expect(items).To(Equal([]string{`"a"`, "b", "c d"}))
 		})
 	})
 	Describe("GetFunctions", func() {

@@ -116,6 +116,20 @@ var _ = Describe("backup/predata_types tests", func() {
 	OUTPUT = output_fn
 );`)
 		})
+		It("escapes single quotes in a base type's default, delimiter and category", func() {
+			baseQuoted := baseSimple
+			baseQuoted.DefaultVal = "4'2"
+			baseQuoted.Delimiter = "'"
+			baseQuoted.Category = "'"
+			backup.PrintCreateBaseTypeStatement(backupfile, tocfile, baseQuoted, emptyMetadata)
+			testutils.AssertBufferContents(tocfile.PredataEntries, buffer, `CREATE TYPE public.base_type (
+	INPUT = input_fn,
+	OUTPUT = output_fn,
+	DEFAULT = '4''2',
+	DELIMITER = '''',
+	CATEGORY = ''''
+);`)
+		})
 		It("prints a base type where all optional arguments have default values where possible", func() {
 			backup.PrintCreateBaseTypeStatement(backupfile, tocfile, basePartial, emptyMetadata)
 			testutils.AssertBufferContents(tocfile.PredataEntries, buffer, fmt.Sprintf(`CREATE TYPE public.base_type (
@@ -288,6 +302,11 @@ ALTER TYPE public.base_type
 			collation := backup.Collation{Oid: 1, Name: "collation1", Collate: "collate1", Ctype: "ctype1", Schema: "schema1"}
 			backup.PrintCreateCollationStatements(backupfile, tocfile, []backup.Collation{collation}, emptyMetadataMap)
 			testutils.AssertBufferContents(tocfile.PredataEntries, buffer, `CREATE COLLATION schema1.collation1 (LC_COLLATE = 'collate1', LC_CTYPE = 'ctype1');`)
+		})
+		It("escapes single quotes in a collation's locales", func() {
+			collation := backup.Collation{Oid: 1, Name: "collation1", Collate: "c'1", Ctype: "c'2", Schema: "schema1"}
+			backup.PrintCreateCollationStatements(backupfile, tocfile, []backup.Collation{collation}, emptyMetadataMap)
+			testutils.AssertBufferContents(tocfile.PredataEntries, buffer, `CREATE COLLATION schema1.collation1 (LC_COLLATE = 'c''1', LC_CTYPE = 'c''2');`)
 		})
 		It("prints a create collation statement with owner and comment", func() {
 			collation := backup.Collation{Oid: 1, Name: "collation1", Collate: "collate1", Ctype: "ctype1", Schema: "schema1"}

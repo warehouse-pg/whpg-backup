@@ -34,6 +34,18 @@ var _ = Describe("utils/util tests", func() {
 			actual := utils.DollarQuoteString(testStr)
 			Expect(actual).To(Equal(expected))
 		})
+		It("extends the delimiter past $_XXXXXX$ when the string contains $_XXXXXX", func() {
+			testStr := "SELECT 1; $_XXXXXX ALTER ROLE eve SUPERUSER;"
+			expected := "$_XXXXXXX$SELECT 1; $_XXXXXX ALTER ROLE eve SUPERUSER;$_XXXXXXX$"
+			actual := utils.DollarQuoteString(testStr)
+			Expect(actual).To(Equal(expected))
+		})
+		It("never returns the string unquoted, whatever delimiters it contains", func() {
+			testStr := "$_XXXXXXX_X $_XXXXXXX_"
+			expected := "$_XXXXXXX_XX$" + testStr + "$_XXXXXXX_XX$"
+			actual := utils.DollarQuoteString(testStr)
+			Expect(actual).To(Equal(expected))
+		})
 	})
 	Describe("ValidateFQNs", func() {
 		It("validates the following cases correctly", func() {

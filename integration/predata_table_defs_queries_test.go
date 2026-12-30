@@ -163,6 +163,23 @@ PARTITION BY RANGE (year)
 			column1 := backup.ColumnDefinition{Oid: 0, Num: 1, Name: "c1", NotNull: true, HasDefault: false, Type: "integer", StatTarget: -1, FdwOptions: "param1 'val1', param2 'val2'"}
 			structmatcher.ExpectStructsToMatchExcluding(column1, &tableAtts[0], "Oid")
 		})
+		It("quotes the names of foreign data options of a column", func() {
+			testutils.SkipIfBefore6(connectionPool)
+			testhelper.AssertQueryRuns(connectionPool, "CREATE FOREIGN DATA WRAPPER dummy;")
+			defer testhelper.AssertQueryRuns(connectionPool, "DROP FOREIGN DATA WRAPPER dummy")
+			testhelper.AssertQueryRuns(connectionPool, "CREATE SERVER sc FOREIGN DATA WRAPPER dummy;")
+			defer testhelper.AssertQueryRuns(connectionPool, "DROP SERVER sc")
+			testhelper.AssertQueryRuns(connectionPool, `CREATE FOREIGN TABLE public.ft1 (
+	c1 integer OPTIONS ("Param 1" 'val1')
+) SERVER sc ;`)
+			defer testhelper.AssertQueryRuns(connectionPool, "DROP FOREIGN TABLE public.ft1")
+
+			oid := testutils.OidFromObjectName(connectionPool, "public", "ft1", backup.TYPE_RELATION)
+			tableAtts := backup.GetColumnDefinitions(connectionPool)[oid]
+
+			Expect(tableAtts).To(HaveLen(1))
+			Expect(tableAtts[0].FdwOptions).To(Equal(`"Param 1" 'val1'`))
+		})
 		It("handles table with gin index, when index's attribute's collname and namespace are null", func() {
 			testutils.SkipIfBefore6(connectionPool)
 
