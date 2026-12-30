@@ -260,7 +260,9 @@ func backupPredata(metadataFile *utils.FileWithByteCount, tables []Table, tableO
 		retrieveAndBackupTypes(metadataFile, &objects, metadataMap)
 
 		if len(MustGetFlagStringArray(options.INCLUDE_SCHEMA)) == 0 {
-			backupProceduralLanguages(metadataFile, functions, funcInfoMap, metadataMap)
+			langFuncs := backupProceduralLanguages(metadataFile, functions, funcInfoMap, metadataMap)
+			// Already written, with their languages
+			objects = removeWrittenFunctions(objects, metadataMap, langFuncs)
 			retrieveTransforms(&objects)
 			retrieveFDWObjects(&objects, metadataMap)
 		}

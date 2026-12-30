@@ -177,6 +177,37 @@ var _ = Describe("backup internal tests", func() {
 			Expect(tablesWithBackedUpData([]Table{root, leaf1, leaf2, other})).To(Equal([]Table{other}))
 		})
 	})
+	Describe("removeWrittenFunctions", func() {
+		handler := Function{Oid: 1, Schema: "public", Name: "handler"}
+		other := Function{Oid: 2, Schema: "public", Name: "other"}
+		// The same oid as the handler, in another catalog
+		table := Table{Relation: Relation{Oid: 1, Schema: "public", Name: "handler"}}
+		var metadataMap MetadataMap
+		BeforeEach(func() {
+			metadataMap = MetadataMap{
+				handler.GetUniqueID(): ObjectMetadata{Owner: "handler_owner"},
+				other.GetUniqueID():   ObjectMetadata{Owner: "other_owner"},
+				table.GetUniqueID():   ObjectMetadata{Owner: "table_owner"},
+			}
+		})
+		It("takes out the given functions and keeps the other objects in their order", func() {
+			sortables := []Sortable{other, handler, table}
+			Expect(removeWrittenFunctions(sortables, metadataMap, []Function{handler})).To(Equal([]Sortable{other, table}))
+		})
+		It("takes the metadata of the given functions out of the metadata map", func() {
+			sortables := []Sortable{other, handler, table}
+			removeWrittenFunctions(sortables, metadataMap, []Function{handler})
+			Expect(metadataMap).To(Equal(MetadataMap{
+				other.GetUniqueID(): ObjectMetadata{Owner: "other_owner"},
+				table.GetUniqueID(): ObjectMetadata{Owner: "table_owner"},
+			}))
+		})
+		It("keeps every object and its metadata when there is no function to take out", func() {
+			sortables := []Sortable{other, handler, table}
+			Expect(removeWrittenFunctions(sortables, metadataMap, nil)).To(Equal(sortables))
+			Expect(metadataMap).To(HaveLen(3))
+		})
+	})
 	Describe("restartBackupTransactions", func() {
 		It("stops the backup when a connection cannot roll back", func() {
 			savedPool := connectionPool

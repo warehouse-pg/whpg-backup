@@ -821,7 +821,7 @@ SET search_path=pg_catalog;`, "COMMENT ON EXTENSION extension1 IS 'This is an ex
 		It("prints untrusted language with a handler only", func() {
 			langs := []backup.ProceduralLanguage{plUntrustedHandlerOnly}
 
-			backup.PrintCreateLanguageStatements(backupfile, tocfile, langs, funcInfoMap, emptyMetadataMap)
+			backup.PrintCreateLanguageStatements(backupfile, tocfile, langs, funcInfoMap, emptyMetadataMap, nil)
 			testutils.ExpectEntry(tocfile.PredataEntries, 0, "", "", "plpythonu", toc.OBJ_LANGUAGE)
 
 			createStatement1 := "CREATE PROCEDURAL LANGUAGE plpythonu HANDLER pg_catalog.plpython_call_handler;"
@@ -833,7 +833,7 @@ SET search_path=pg_catalog;`, "COMMENT ON EXTENSION extension1 IS 'This is an ex
 		It("prints trusted language with handler, inline, and validator", func() {
 			langs := []backup.ProceduralLanguage{plAllFields}
 
-			backup.PrintCreateLanguageStatements(backupfile, tocfile, langs, funcInfoMap, emptyMetadataMap)
+			backup.PrintCreateLanguageStatements(backupfile, tocfile, langs, funcInfoMap, emptyMetadataMap, nil)
 
 			createStatement1 := "CREATE TRUSTED PROCEDURAL LANGUAGE plperl HANDLER pg_catalog.plperl_call_handler INLINE pg_catalog.plperl_inline_handler VALIDATOR pg_catalog.plperl_validator;"
 			if connectionPool.Version.AtLeast("6") {
@@ -851,7 +851,7 @@ ALTER FUNCTION pg_catalog.plperl_validator(oid) OWNER TO testrole;`,
 		It("prints multiple create language statements", func() {
 			langs := []backup.ProceduralLanguage{plUntrustedHandlerOnly, plAllFields}
 
-			backup.PrintCreateLanguageStatements(backupfile, tocfile, langs, funcInfoMap, emptyMetadataMap)
+			backup.PrintCreateLanguageStatements(backupfile, tocfile, langs, funcInfoMap, emptyMetadataMap, nil)
 
 			createStatement1 := "CREATE PROCEDURAL LANGUAGE plpythonu HANDLER pg_catalog.plpython_call_handler;"
 			createStatement2 := "CREATE TRUSTED PROCEDURAL LANGUAGE plperl HANDLER pg_catalog.plperl_call_handler INLINE pg_catalog.plperl_inline_handler VALIDATOR pg_catalog.plperl_validator;"
@@ -873,7 +873,7 @@ ALTER FUNCTION pg_catalog.plperl_validator(oid) OWNER TO testrole;`,
 			langs := []backup.ProceduralLanguage{plComment}
 			langMetadataMap := testutils.DefaultMetadataMap(toc.OBJ_LANGUAGE, true, true, true, true)
 
-			backup.PrintCreateLanguageStatements(backupfile, tocfile, langs, funcInfoMap, langMetadataMap)
+			backup.PrintCreateLanguageStatements(backupfile, tocfile, langs, funcInfoMap, langMetadataMap, nil)
 
 			createStatement1 := "CREATE PROCEDURAL LANGUAGE plpythonu HANDLER pg_catalog.plpython_call_handler;"
 			if connectionPool.Version.AtLeast("6") {
@@ -900,7 +900,7 @@ GRANT ALL ON LANGUAGE plpythonu TO testrole;`,
 
 			langMetadataMap := testutils.DefaultMetadataMap(toc.OBJ_LANGUAGE, true, true, true, true)
 
-			backup.PrintCreateLanguageStatements(backupfile, tocfile, langs, funcInfoMap, langMetadataMap)
+			backup.PrintCreateLanguageStatements(backupfile, tocfile, langs, funcInfoMap, langMetadataMap, nil)
 
 			createStatement1 := "CREATE TRUSTED PROCEDURAL LANGUAGE plperl HANDLER pg_catalog.plperl_call_handler INLINE pg_catalog.plperl_inline_handler VALIDATOR pg_catalog.plperl_validator;"
 			if connectionPool.Version.AtLeast("6") {
@@ -919,6 +919,42 @@ GRANT ALL ON LANGUAGE plperl TO testrole;`,
 				"SECURITY LABEL FOR dummy ON LANGUAGE plperl IS 'unclassified';")
 
 			testutils.AssertBufferContents(tocfile.PredataEntries, buffer, expectedStatements...)
+		})
+		Context("when functions of the language are in the backup", func() {
+			customFuncInfoMap := map[uint32]backup.FunctionInfo{
+				2: funcInfoMap[2],
+				5: {QualifiedName: "public.custom_handler", Arguments: sql.NullString{String: "", Valid: true}},
+				6: {QualifiedName: "public.custom_validator", Arguments: sql.NullString{String: "oid", Valid: true}},
+			}
+			customHandler := backup.Function{Oid: 5, Schema: "public", Name: "custom_handler"}
+			customValidator := backup.Function{Oid: 6, Schema: "public", Name: "custom_validator"}
+
+			It("gives the owner of the language only to the functions that are not in the backup", func() {
+				lang := backup.ProceduralLanguage{Oid: 1, Name: "custom_language", Owner: "testrole", IsPl: true, PlTrusted: true, Handler: 5, Inline: 2, Validator: 6}
+
+				backup.PrintCreateLanguageStatements(backupfile, tocfile, []backup.ProceduralLanguage{lang}, customFuncInfoMap, emptyMetadataMap,
+					[]backup.Function{customHandler, customValidator})
+
+				createStatement := "CREATE TRUSTED PROCEDURAL LANGUAGE custom_language HANDLER public.custom_handler INLINE pg_catalog.plperl_inline_handler VALIDATOR public.custom_validator;"
+				if connectionPool.Version.AtLeast("6") {
+					createStatement = "CREATE OR REPLACE TRUSTED PROCEDURAL LANGUAGE custom_language HANDLER public.custom_handler INLINE pg_catalog.plperl_inline_handler VALIDATOR public.custom_validator;"
+				}
+				testutils.AssertBufferContents(tocfile.PredataEntries, buffer, createStatement,
+					"ALTER FUNCTION pg_catalog.plperl_inline_handler(internal) OWNER TO testrole;")
+			})
+			It("writes no owner statement when every function of the language is in the backup", func() {
+				lang := backup.ProceduralLanguage{Oid: 1, Name: "custom_language", Owner: "testrole", IsPl: true, PlTrusted: false, Handler: 5, Inline: 0, Validator: 6}
+
+				backup.PrintCreateLanguageStatements(backupfile, tocfile, []backup.ProceduralLanguage{lang}, customFuncInfoMap, emptyMetadataMap,
+					[]backup.Function{customHandler, customValidator})
+
+				createStatement := "CREATE PROCEDURAL LANGUAGE custom_language HANDLER public.custom_handler VALIDATOR public.custom_validator;"
+				if connectionPool.Version.AtLeast("6") {
+					createStatement = "CREATE OR REPLACE PROCEDURAL LANGUAGE custom_language HANDLER public.custom_handler VALIDATOR public.custom_validator;"
+				}
+				testutils.ExpectEntryCount(tocfile.PredataEntries, 1)
+				testutils.AssertBufferContents(tocfile.PredataEntries, buffer, createStatement)
+			})
 		})
 	})
 	Describe("PrintCreateTransformStatement", func() {
