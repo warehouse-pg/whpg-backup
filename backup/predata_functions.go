@@ -352,8 +352,17 @@ func ExtractLanguageFunctions(funcDefs []Function, procLangs []ProceduralLanguag
 	return langFuncs, otherFuncs
 }
 
+/*
+ * langFuncs are the functions of these languages that are in the backup. Each
+ * of them is written with an owner of its own, so only the other functions,
+ * such as the ones in pg_catalog, are given the owner of their language.
+ */
 func PrintCreateLanguageStatements(metadataFile *utils.FileWithByteCount, objToc *toc.TOC, procLangs []ProceduralLanguage,
-	funcInfoMap map[uint32]FunctionInfo, procLangMetadata MetadataMap) {
+	funcInfoMap map[uint32]FunctionInfo, procLangMetadata MetadataMap, langFuncs []Function) {
+	hasOwnOwner := make(map[uint32]bool, len(langFuncs))
+	for _, langFunc := range langFuncs {
+		hasOwnOwner[langFunc.Oid] = true
+	}
 	for _, procLang := range procLangs {
 		start := metadataFile.ByteCount
 		metadataFile.MustPrintf("\n\nCREATE ")
@@ -377,17 +386,23 @@ func PrintCreateLanguageStatements(metadataFile *utils.FileWithByteCount, objToc
 		if procLang.Handler != 0 {
 			handlerInfo := funcInfoMap[procLang.Handler]
 			paramsStr += fmt.Sprintf(" HANDLER %s", handlerInfo.QualifiedName)
-			alterStr += fmt.Sprintf("\nALTER FUNCTION %s(%s) OWNER TO %s;", handlerInfo.QualifiedName, handlerInfo.Arguments.String, procLang.Owner)
+			if !hasOwnOwner[procLang.Handler] {
+				alterStr += fmt.Sprintf("\nALTER FUNCTION %s(%s) OWNER TO %s;", handlerInfo.QualifiedName, handlerInfo.Arguments.String, procLang.Owner)
+			}
 		}
 		if procLang.Inline != 0 {
 			inlineInfo := funcInfoMap[procLang.Inline]
 			paramsStr += fmt.Sprintf(" INLINE %s", inlineInfo.QualifiedName)
-			alterStr += fmt.Sprintf("\nALTER FUNCTION %s(%s) OWNER TO %s;", inlineInfo.QualifiedName, inlineInfo.Arguments.String, procLang.Owner)
+			if !hasOwnOwner[procLang.Inline] {
+				alterStr += fmt.Sprintf("\nALTER FUNCTION %s(%s) OWNER TO %s;", inlineInfo.QualifiedName, inlineInfo.Arguments.String, procLang.Owner)
+			}
 		}
 		if procLang.Validator != 0 {
 			validatorInfo := funcInfoMap[procLang.Validator]
 			paramsStr += fmt.Sprintf(" VALIDATOR %s", validatorInfo.QualifiedName)
-			alterStr += fmt.Sprintf("\nALTER FUNCTION %s(%s) OWNER TO %s;", validatorInfo.QualifiedName, validatorInfo.Arguments.String, procLang.Owner)
+			if !hasOwnOwner[procLang.Validator] {
+				alterStr += fmt.Sprintf("\nALTER FUNCTION %s(%s) OWNER TO %s;", validatorInfo.QualifiedName, validatorInfo.Arguments.String, procLang.Owner)
+			}
 		}
 		metadataFile.MustPrintf("%s;", paramsStr)
 
@@ -395,9 +410,11 @@ func PrintCreateLanguageStatements(metadataFile *utils.FileWithByteCount, objToc
 		tier := globalTierMap[procLang.GetUniqueID()]
 		objToc.AddMetadataEntry(section, entry, start, metadataFile.ByteCount, tier)
 
-		start = metadataFile.ByteCount
-		metadataFile.MustPrint(alterStr)
-		objToc.AddMetadataEntry(section, entry, start, metadataFile.ByteCount, tier)
+		if alterStr != "" {
+			start = metadataFile.ByteCount
+			metadataFile.MustPrint(alterStr)
+			objToc.AddMetadataEntry(section, entry, start, metadataFile.ByteCount, tier)
+		}
 
 		PrintObjectMetadata(metadataFile, objToc, procLangMetadata[procLang.GetUniqueID()], procLang, "", tier)
 	}

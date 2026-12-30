@@ -730,8 +730,11 @@ func backupSchemas(metadataFile *utils.FileWithByteCount, partitionAlteredSchema
 	PrintCreateSchemaStatements(metadataFile, globalTOC, schemas, schemaMetadata)
 }
 
+// backupProceduralLanguages writes the languages, each after the functions it
+// uses that are in the backup. It returns those functions: they are written
+// here, so the caller must not write them again with the other functions.
 func backupProceduralLanguages(metadataFile *utils.FileWithByteCount,
-	functions []Function, funcInfoMap map[uint32]FunctionInfo, functionMetadata MetadataMap) {
+	functions []Function, funcInfoMap map[uint32]FunctionInfo, functionMetadata MetadataMap) []Function {
 	gplog.Verbose("Writing CREATE PROCEDURAL LANGUAGE statements to metadata file")
 	procLangs := GetProceduralLanguages(connectionPool)
 	objectCounts["Procedural Languages"] = len(procLangs)
@@ -740,7 +743,30 @@ func backupProceduralLanguages(metadataFile *utils.FileWithByteCount,
 		PrintCreateFunctionStatement(metadataFile, globalTOC, langFunc, functionMetadata[langFunc.GetUniqueID()])
 	}
 	procLangMetadata := GetMetadataForObjectType(connectionPool, TYPE_PROC_LANGUAGE)
-	PrintCreateLanguageStatements(metadataFile, globalTOC, procLangs, funcInfoMap, procLangMetadata)
+	PrintCreateLanguageStatements(metadataFile, globalTOC, procLangs, funcInfoMap, procLangMetadata, langFuncs)
+	return langFuncs
+}
+
+// removeWrittenFunctions takes functions that are already written out of what
+// is still to be written: the objects that go out in dependency order, and the
+// metadata map, whose entries that are left over after those objects have
+// their privileges written. The order of the other objects is kept.
+func removeWrittenFunctions(sortables []Sortable, metadataMap MetadataMap, functions []Function) []Sortable {
+	if len(functions) == 0 {
+		return sortables
+	}
+	written := make(map[UniqueID]bool, len(functions))
+	for _, function := range functions {
+		written[function.GetUniqueID()] = true
+		delete(metadataMap, function.GetUniqueID())
+	}
+	kept := make([]Sortable, 0, len(sortables))
+	for _, object := range sortables {
+		if !written[object.GetUniqueID()] {
+			kept = append(kept, object)
+		}
+	}
+	return kept
 }
 
 func backupShellTypes(metadataFile *utils.FileWithByteCount, shellTypes []ShellType, baseTypes []BaseType, rangeTypes []RangeType) {
